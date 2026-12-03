@@ -1,5 +1,7 @@
 # Comunidad de Azteca Coin
 
+<img src="imagenes/azteca-coin.png" alt="Logotipo dorado de Azteca Coin (AZT)" width="320">
+
 Este espacio reúne preguntas, propuestas editoriales y documentación pública en español sobre Azteca Coin, un proyecto de criptomoneda en fase de pruebas.
 
 - [Glosario](GLOSARIO.md) para entender la bitácora del proyecto.
