@@ -3,6 +3,7 @@
 Este espacio reúne preguntas, propuestas editoriales y documentación pública en español sobre Azteca Coin, un proyecto de criptomoneda en fase de pruebas.
 
 - [Glosario](GLOSARIO.md) para entender la bitácora del proyecto.
+- [Bóveda poscuántica](BOVEDA.md) para conocer cómo funciona el veto y consultar los resultados de laboratorio.
 - [Guía de contribución](CONTRIBUTING.md) para proponer aclaraciones o corregir textos.
 - [Acuerdos de convivencia](CONVIVENCIA.md) para participar en las conversaciones.
 
