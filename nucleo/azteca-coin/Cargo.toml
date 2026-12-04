@@ -1,0 +1,27 @@
+[package]
+name = "azteca-coin"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Azteca Coin (AZT) independent blockchain protocol prototype"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+thiserror = "1"
+
+[dev-dependencies]
+rand = "0.8"
+
+[dependencies.fips204]
+version = '0.5'
+default-features = false
+features = ['ml-dsa-44']
+
+[dependencies.fips205]
+version = '0.5'
+default-features = false
+features = ['slh-dsa-sha2-128s']

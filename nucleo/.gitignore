@@ -1,0 +1,6 @@
+target/
+__pycache__/
+red-local/
+*.key
+*.db
+*.db-journal

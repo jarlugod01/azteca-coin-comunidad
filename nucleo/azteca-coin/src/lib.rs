@@ -1,0 +1,762 @@
+//! Azteca Coin protocol prototype (AZT).
+//!
+//! V0.1 is a single-process, deterministic Proof-of-Authority chain validator.
+//! It is NOT yet a distributed BFT consensus implementation or production network.
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+
+pub type Amount = u64; // smallest AZT units; 1 AZT = 100,000,000 units
+pub mod emission;
+pub const DECIMALS: u8 = 8;
+pub const PROTOCOL_VERSION: &str = "azteca-0.1";
+pub const CHAIN_ID_PROTOCOL_VERSION: &str = "azteca-0.2";
+
+fn decode_public_key(value: &str) -> Result<VerifyingKey, ChainError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ChainError::InvalidPublicKey);
+    }
+    let bytes = hex::decode(value).map_err(|_| ChainError::InvalidPublicKey)?;
+    let key_bytes: [u8; 32] = bytes.try_into().map_err(|_| ChainError::InvalidPublicKey)?;
+    VerifyingKey::from_bytes(&key_bytes).map_err(|_| ChainError::InvalidPublicKey)
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ChainError {
+    #[error("invalid gas payment or veto reserve")]
+    InvalidFee,
+    #[error("invalid public key")]
+    InvalidPublicKey,
+    #[error("invalid signature")]
+    InvalidSignature,
+    #[error("unsupported transaction protocol version")]
+    UnsupportedTransactionVersion,
+    #[error("transaction is signed for a different chain")]
+    WrongChainId,
+    #[error("legacy transactions are disabled on this chain")]
+    LegacyTransactionDisabled,
+    #[error("validator is not authorized")]
+    UnauthorizedValidator,
+    #[error("block index is not the expected next index")]
+    InvalidIndex,
+    #[error("previous block hash does not match")]
+    InvalidPreviousHash,
+    #[error("block timestamp is older than its predecessor")]
+    InvalidTimestamp,
+    #[error("transaction amount must be greater than zero")]
+    ZeroAmount,
+    #[error("insufficient balance")]
+    InsufficientBalance,
+    #[error("transaction nonce is invalid")]
+    InvalidNonce,
+    #[error("transaction sender does not match signing key")]
+    SenderMismatch,
+    #[error("self-transfers are not allowed")]
+    SelfTransfer,
+    #[error("genesis allocations exceed configured maximum supply")]
+    SupplyExceeded,
+    #[error("arithmetic overflow")]
+    ArithmeticOverflow,
+    #[error("chain must have at least one validator")]
+    NoValidators,
+    #[error("chain ID must be nonempty when legacy transactions are disabled")]
+    InvalidChainId,
+    #[error("genesis timestamp must be nonzero")]
+    InvalidGenesisTimestamp,
+    #[error("genesis block does not match the configured genesis state")]
+    GenesisMismatch,
+    #[error("serialization failed")]
+    Serialization,
+    #[error("vault action rejected by account policy")]
+    InvalidVault,
+}
+
+pub mod vault;
+pub mod fees;
+pub const BATCH_VERSION: &str = "azt-batch-1";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Payment {
+    pub recipient: String,
+    pub amount: Amount,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Transaction {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chain_id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub amount: Amount,
+    pub nonce: u64,
+    pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<vault::Authorization>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<fees::Authorization>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_payments: Vec<Payment>,
+}
+
+#[derive(Serialize)]
+struct TransactionPayload<'a> {
+    version: &'a str,
+    sender: &'a str,
+    recipient: &'a str,
+    amount: Amount,
+    nonce: u64,
+}
+
+#[derive(Serialize)]
+struct ChainBoundTransactionPayload<'a> {
+    version: &'a str,
+    chain_id: &'a str,
+    sender: &'a str,
+    recipient: &'a str,
+    amount: Amount,
+    nonce: u64,
+}
+
+impl Transaction {
+    fn payments_by_recipient(&self) -> Result<BTreeMap<&str, Amount>, ChainError> {
+        let mut grouped = BTreeMap::new();
+        for (recipient, amount) in std::iter::once((self.recipient.as_str(), self.amount))
+            .chain(self.additional_payments.iter().map(|p| (p.recipient.as_str(), p.amount))) {
+            decode_public_key(recipient)?;
+            if recipient == self.sender { return Err(ChainError::SelfTransfer); }
+            if amount == 0 { return Err(ChainError::ZeroAmount); }
+            let entry = grouped.entry(recipient).or_insert(0u64);
+            *entry = entry.checked_add(amount).ok_or(ChainError::ArithmeticOverflow)?;
+        }
+        Ok(grouped)
+    }
+
+    pub fn signing_payload(&self) -> Result<Vec<u8>, ChainError> {
+        self.payload_bytes()
+    }
+
+    fn payload_bytes(&self) -> Result<Vec<u8>, ChainError> {
+        if let Some(fee) = &self.fee {
+            let mut bare = self.clone();
+            bare.fee = None;
+            return serde_json::to_vec(&("azt-gas-1", bare.payload_bytes()?, &fee.payer, fee.charge, fee.reserve))
+                .map_err(|_| ChainError::Serialization);
+        }
+        if self.version == BATCH_VERSION {
+            if self.chain_id.is_empty() || self.additional_payments.is_empty() || self.vault.is_some() {
+                return Err(ChainError::UnsupportedTransactionVersion);
+            }
+            return serde_json::to_vec(&(BATCH_VERSION, &self.chain_id, &self.sender,
+                &self.recipient, self.amount, self.nonce, &self.additional_payments))
+                .map_err(|_| ChainError::Serialization);
+        }
+        if self.version == vault::VERSION && !self.chain_id.is_empty() {
+            let auth = self.vault.as_ref().ok_or(ChainError::InvalidVault)?;
+            return serde_json::to_vec(&(
+                vault::VERSION,
+                &self.chain_id,
+                &self.sender,
+                &self.recipient,
+                self.amount,
+                self.nonce,
+                &auth.action,
+            ))
+            .map_err(|_| ChainError::Serialization);
+        }
+        if self.vault.is_some() {
+            return Err(ChainError::InvalidVault);
+        }
+        match self.version.as_str() {
+            PROTOCOL_VERSION if self.chain_id.is_empty() => {
+                serde_json::to_vec(&TransactionPayload {
+                    version: &self.version,
+                    sender: &self.sender,
+                    recipient: &self.recipient,
+                    amount: self.amount,
+                    nonce: self.nonce,
+                })
+            }
+            CHAIN_ID_PROTOCOL_VERSION if !self.chain_id.is_empty() => {
+                serde_json::to_vec(&ChainBoundTransactionPayload {
+                    version: &self.version,
+                    chain_id: &self.chain_id,
+                    sender: &self.sender,
+                    recipient: &self.recipient,
+                    amount: self.amount,
+                    nonce: self.nonce,
+                })
+            }
+            _ => return Err(ChainError::UnsupportedTransactionVersion),
+        }
+        .map_err(|_| ChainError::Serialization)
+    }
+
+    pub fn sign(
+        sender: &SigningKey,
+        recipient: &VerifyingKey,
+        amount: Amount,
+        nonce: u64,
+    ) -> Result<Self, ChainError> {
+        let mut tx = Self {
+            version: PROTOCOL_VERSION.to_string(),
+            chain_id: String::new(),
+            sender: hex::encode(sender.verifying_key().as_bytes()),
+            recipient: hex::encode(recipient.as_bytes()),
+            amount,
+            nonce,
+            signature: String::new(),
+            vault: None,
+            fee: None,
+            additional_payments: Vec::new(),
+        };
+        let sig = sender.sign(&tx.payload_bytes()?);
+        tx.signature = hex::encode(sig.to_bytes());
+        Ok(tx)
+    }
+
+    pub fn sign_for_chain(
+        chain_id: impl Into<String>,
+        sender: &SigningKey,
+        recipient: &VerifyingKey,
+        amount: Amount,
+        nonce: u64,
+    ) -> Result<Self, ChainError> {
+        let chain_id = chain_id.into();
+        if chain_id.is_empty() {
+            return Err(ChainError::WrongChainId);
+        }
+        let mut tx = Self {
+            version: CHAIN_ID_PROTOCOL_VERSION.to_string(),
+            chain_id,
+            sender: hex::encode(sender.verifying_key().as_bytes()),
+            recipient: hex::encode(recipient.as_bytes()),
+            amount,
+            nonce,
+            signature: String::new(),
+            vault: None,
+            fee: None,
+            additional_payments: Vec::new(),
+        };
+        tx.signature = hex::encode(sender.sign(&tx.payload_bytes()?).to_bytes());
+        Ok(tx)
+    }
+
+    pub fn verify_signature(&self) -> Result<(), ChainError> {
+        self.verify_with_key(&self.sender)
+    }
+
+    fn verify_with_key(&self, address: &str) -> Result<(), ChainError> {
+        let key = decode_public_key(address)?;
+        let sig_bytes = hex::decode(&self.signature).map_err(|_| ChainError::InvalidSignature)?;
+        let sig = Signature::from_slice(&sig_bytes).map_err(|_| ChainError::InvalidSignature)?;
+        key.verify(&self.payload_bytes()?, &sig)
+            .map_err(|_| ChainError::InvalidSignature)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Block {
+    pub index: u64,
+    pub timestamp: u64,
+    pub previous_hash: String,
+    pub transactions: Vec<Transaction>,
+    pub validator: String,
+    pub signature: String,
+}
+
+#[derive(Serialize)]
+struct BlockPayload<'a> {
+    index: u64,
+    timestamp: u64,
+    previous_hash: &'a str,
+    transactions: &'a [Transaction],
+    validator: &'a str,
+}
+
+impl Block {
+    fn payload_bytes(&self) -> Result<Vec<u8>, ChainError> {
+        serde_json::to_vec(&BlockPayload {
+            index: self.index,
+            timestamp: self.timestamp,
+            previous_hash: &self.previous_hash,
+            transactions: &self.transactions,
+            validator: &self.validator,
+        })
+        .map_err(|_| ChainError::Serialization)
+    }
+
+    pub fn signed(
+        index: u64,
+        timestamp: u64,
+        previous_hash: String,
+        transactions: Vec<Transaction>,
+        key: &SigningKey,
+    ) -> Result<Self, ChainError> {
+        let mut block = Self {
+            index,
+            timestamp,
+            previous_hash,
+            transactions,
+            validator: hex::encode(key.verifying_key().as_bytes()),
+            signature: String::new(),
+        };
+        block.signature = hex::encode(key.sign(&block.payload_bytes()?).to_bytes());
+        Ok(block)
+    }
+
+    pub fn hash(&self) -> Result<String, ChainError> {
+        let bytes = serde_json::to_vec(self).map_err(|_| ChainError::Serialization)?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+
+    fn verify_signature(&self) -> Result<(), ChainError> {
+        let key = decode_public_key(&self.validator)?;
+        let sig_bytes = hex::decode(&self.signature).map_err(|_| ChainError::InvalidSignature)?;
+        let sig = Signature::from_slice(&sig_bytes).map_err(|_| ChainError::InvalidSignature)?;
+        key.verify(&self.payload_bytes()?, &sig)
+            .map_err(|_| ChainError::InvalidSignature)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChainConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gas: Option<fees::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_veto_priority_height: Option<u64>,
+    #[serde(default)]
+    pub chain_id: String,
+    #[serde(default = "legacy_enabled")]
+    pub allow_legacy_transactions: bool,
+    /// Authorized validator public keys, hex encoded.
+    pub validators: BTreeSet<String>,
+    /// None means no protocol-level cap has been selected yet.
+    pub max_supply: Option<Amount>,
+    /// Initial balances in smallest units. These are created only in genesis.
+    pub initial_allocations: BTreeMap<String, Amount>,
+    pub genesis_timestamp: u64,
+}
+
+fn legacy_enabled() -> bool {
+    true
+}
+
+impl ChainConfig {
+    pub fn new(
+        validators: BTreeSet<String>,
+        max_supply: Option<Amount>,
+        initial_allocations: BTreeMap<String, Amount>,
+        genesis_timestamp: u64,
+    ) -> Self {
+        Self {
+            chain_id: String::new(),
+            allow_legacy_transactions: true,
+            gas: None,
+            vault_veto_priority_height: None,
+            validators,
+            max_supply,
+            initial_allocations,
+            genesis_timestamp,
+        }
+    }
+
+    pub fn for_chain(
+        chain_id: impl Into<String>,
+        validators: BTreeSet<String>,
+        max_supply: Option<Amount>,
+        initial_allocations: BTreeMap<String, Amount>,
+        genesis_timestamp: u64,
+    ) -> Self {
+        Self {
+            chain_id: chain_id.into(),
+            allow_legacy_transactions: false,
+            gas: None,
+            vault_veto_priority_height: None,
+            validators,
+            max_supply,
+            initial_allocations,
+            genesis_timestamp,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Ledger {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gas: Option<fees::State>,
+    balances: BTreeMap<String, Amount>,
+    nonces: BTreeMap<String, u64>,
+    total_supply: Amount,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vaults: BTreeMap<String, vault::Vault>,
+}
+
+impl Ledger {
+    pub fn vault(&self, address: &str) -> Option<&vault::Vault> {
+        self.vaults.get(address)
+    }
+
+    pub fn balance(&self, address: &str) -> Amount {
+        *self.balances.get(address).unwrap_or(&0)
+    }
+    pub fn next_nonce(&self, address: &str) -> u64 {
+        self.nonces.get(address).copied().unwrap_or(0)
+    }
+    pub fn total_supply(&self) -> Amount {
+        self.total_supply
+    }
+    pub fn balances(&self) -> &BTreeMap<String, Amount> {
+        &self.balances
+    }
+
+    /// Stable application commitment over chain ID, committed height, and ordered state maps.
+    pub fn application_hash(&self, chain_id: &str, height: u64) -> Result<String, ChainError> {
+        let bytes = serde_json::to_vec(&LedgerCommitment {
+            domain: "azteca-abci-app-state-v1",
+            chain_id,
+            height,
+            balances: &self.balances,
+            nonces: &self.nonces,
+            total_supply: self.total_supply,
+            vaults: &self.vaults,
+            gas: &self.gas,
+        })
+        .map_err(|_| ChainError::Serialization)?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+
+    fn apply(
+        &mut self,
+        tx: &Transaction,
+        chain_id: &str,
+        allow_legacy: bool,
+        height: u64,
+    ) -> Result<(), ChainError> {
+        match tx.version.as_str() {
+            PROTOCOL_VERSION if allow_legacy && tx.chain_id.is_empty() => {}
+            PROTOCOL_VERSION => return Err(ChainError::LegacyTransactionDisabled),
+            CHAIN_ID_PROTOCOL_VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
+            CHAIN_ID_PROTOCOL_VERSION => return Err(ChainError::WrongChainId),
+            BATCH_VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
+            BATCH_VERSION => return Err(ChainError::WrongChainId),
+            vault::VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
+            vault::VERSION => return Err(ChainError::WrongChainId),
+            _ => return Err(ChainError::UnsupportedTransactionVersion),
+        }
+        decode_public_key(&tx.sender)?;
+        decode_public_key(&tx.recipient)?;
+        let control = tx.version == vault::VERSION
+            && tx
+                .vault
+                .as_ref()
+                .is_some_and(|auth| auth.action.is_control());
+        if !control && tx.nonce != self.next_nonce(&tx.sender) {
+            return Err(ChainError::InvalidNonce);
+        }
+        let next_nonce = tx
+            .nonce
+            .checked_add(1)
+            .ok_or(ChainError::ArithmeticOverflow)?;
+        let existing = self.vaults.get(&tx.sender);
+        let next_vault = if tx.version == vault::VERSION {
+            let (updated, transfers) = vault::apply(existing, tx, height)?;
+            if !transfers {
+                self.vaults.insert(tx.sender.clone(), updated);
+                if !control {
+                    self.nonces.insert(tx.sender.clone(), next_nonce);
+                }
+                return Ok(());
+            }
+            Some(updated)
+        } else {
+            if existing.is_some() {
+                return Err(ChainError::InvalidVault);
+            }
+            tx.verify_signature()?;
+            None
+        };
+        if tx.version == BATCH_VERSION {
+            let payments = tx.payments_by_recipient()?;
+            let total = payments.values().try_fold(0u64, |sum, &n|
+                sum.checked_add(n).ok_or(ChainError::ArithmeticOverflow))?;
+            let remaining = self.balance(&tx.sender).checked_sub(total)
+                .ok_or(ChainError::InsufficientBalance)?;
+            self.balances.insert(tx.sender.clone(), remaining);
+            for (recipient, amount) in payments {
+                let balance = self.balance(recipient).checked_add(amount)
+                    .ok_or(ChainError::ArithmeticOverflow)?;
+                self.balances.insert(recipient.to_owned(), balance);
+            }
+            self.nonces.insert(tx.sender.clone(), next_nonce);
+            return Ok(());
+        }
+        if tx.amount == 0 {
+            return Err(ChainError::ZeroAmount);
+        }
+        if tx.sender == tx.recipient {
+            return Err(ChainError::SelfTransfer);
+        }
+        let current = self.balance(&tx.sender);
+        if current < tx.amount {
+            return Err(ChainError::InsufficientBalance);
+        }
+        let recipient_balance = self
+            .balance(&tx.recipient)
+            .checked_add(tx.amount)
+            .ok_or(ChainError::ArithmeticOverflow)?;
+        self.balances.insert(tx.sender.clone(), current - tx.amount);
+        self.balances
+            .insert(tx.recipient.clone(), recipient_balance);
+        self.nonces.insert(tx.sender.clone(), next_nonce);
+        if let Some(updated) = next_vault {
+            self.vaults.insert(tx.sender.clone(), updated);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct LedgerCommitment<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gas: &'a Option<fees::State>,
+    domain: &'static str,
+    chain_id: &'a str,
+    height: u64,
+    balances: &'a BTreeMap<String, Amount>,
+    nonces: &'a BTreeMap<String, u64>,
+    total_supply: Amount,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    vaults: &'a BTreeMap<String, vault::Vault>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Blockchain {
+    pub blocks: Vec<Block>,
+    pub ledger: Ledger,
+    pub config: ChainConfig,
+}
+
+impl Blockchain {
+    pub fn new(config: ChainConfig) -> Result<Self, ChainError> {
+        if !config.allow_legacy_transactions && config.chain_id.trim().is_empty() {
+            return Err(ChainError::InvalidChainId);
+        }
+        if config.validators.is_empty() {
+            return Err(ChainError::NoValidators);
+        }
+        for validator in &config.validators {
+            decode_public_key(validator)?;
+        }
+        if config.genesis_timestamp == 0 {
+            return Err(ChainError::InvalidGenesisTimestamp);
+        }
+        let total = config
+            .initial_allocations
+            .values()
+            .try_fold(0u64, |sum, amount| {
+                sum.checked_add(*amount)
+                    .ok_or(ChainError::ArithmeticOverflow)
+            })?;
+        if config.max_supply.is_some_and(|cap| total > cap) {
+            return Err(ChainError::SupplyExceeded);
+        }
+        let mut ledger = Ledger {
+            gas: config.gas.as_ref().map(fees::State::new).transpose()?,
+            balances: config.initial_allocations.clone(),
+            nonces: BTreeMap::new(),
+            total_supply: total,
+            vaults: BTreeMap::new(),
+        };
+        // Reject malformed allocation addresses before the chain is created.
+        for address in ledger.balances.keys() {
+            decode_public_key(address)?;
+        }
+        let genesis = Block {
+            index: 0,
+            timestamp: config.genesis_timestamp,
+            previous_hash: "0".repeat(64),
+            transactions: vec![],
+            validator: "GENESIS".to_string(),
+            signature: "GENESIS".to_string(),
+        };
+        // Keep initialization explicit; the genesis block is a protocol constant, not validator-signed.
+        ledger.total_supply = total;
+        Ok(Self {
+            blocks: vec![genesis],
+            ledger,
+            config,
+        })
+    }
+
+    pub fn latest_hash(&self) -> Result<String, ChainError> {
+        self.blocks.last().ok_or(ChainError::InvalidIndex)?.hash()
+    }
+
+    pub fn append_block(&mut self, block: Block) -> Result<(), ChainError> {
+        let previous = self.blocks.last().ok_or(ChainError::InvalidIndex)?;
+        if block.index
+            != previous
+                .index
+                .checked_add(1)
+                .ok_or(ChainError::ArithmeticOverflow)?
+        {
+            return Err(ChainError::InvalidIndex);
+        }
+        if block.previous_hash != previous.hash()? {
+            return Err(ChainError::InvalidPreviousHash);
+        }
+        if block.timestamp < previous.timestamp {
+            return Err(ChainError::InvalidTimestamp);
+        }
+        if !self.config.validators.contains(&block.validator) {
+            return Err(ChainError::UnauthorizedValidator);
+        }
+        block.verify_signature()?;
+
+        // Apply to a temporary ledger so an invalid transaction cannot partially mutate state.
+        let candidate = self.execute_at_height(&block.transactions, block.index)?;
+        self.blocks.push(block);
+        self.ledger = candidate;
+        Ok(())
+    }
+
+    /// Validates a deterministic ordered batch against a clone of the current ledger.
+    pub fn preview_transactions(&self, transactions: &[Transaction]) -> Result<(), ChainError> {
+        self.execute_transactions(transactions).map(|_| ())
+    }
+
+    /// Applies an ordered transaction batch to an isolated ledger copy without creating a block.
+    /// ABCI adapters can use this to keep proposal/finality logic outside AZT's prototype engine.
+    pub fn execute_transactions(&self, transactions: &[Transaction]) -> Result<Ledger, ChainError> {
+        let height = self
+            .blocks
+            .last()
+            .ok_or(ChainError::InvalidIndex)?
+            .index
+            .checked_add(1)
+            .ok_or(ChainError::ArithmeticOverflow)?;
+        self.execute_at_height(transactions, height)
+    }
+
+    pub fn execute_at_height(
+        &self,
+        transactions: &[Transaction],
+        height: u64,
+    ) -> Result<Ledger, ChainError> {
+        let mut candidate = self.ledger.clone();
+        let priority = self
+            .config
+            .vault_veto_priority_height
+            .is_some_and(|h| height >= h);
+        let mut released = BTreeSet::new();
+        for tx in transactions {
+            if tx.version == BATCH_VERSION && !self.config.gas.as_ref().is_some_and(|g| g.native_azt.is_some() || g.transfer_rates.is_some()) {
+                return Err(ChainError::InvalidFee);
+            }
+            if tx.version != BATCH_VERSION && !tx.additional_payments.is_empty() {
+                return Err(ChainError::UnsupportedTransactionVersion);
+            }
+            if priority {
+                match tx.vault.as_ref().map(|v| &v.action) {
+                    Some(vault::Action::Release { .. }) => {
+                        released.insert(&tx.sender);
+                    }
+                    Some(vault::Action::Freeze) if released.contains(&tx.sender) => {
+                        return Err(ChainError::InvalidVault);
+                    }
+                    _ => {}
+                }
+            }
+            match (&mut candidate.gas, &self.config.gas, &tx.fee) {
+                (Some(state), Some(config), Some(fee)) if tx.version != PROTOCOL_VERSION => {
+                    if config.native_azt.is_some() && fee.payer.as_ref().is_some_and(|p| candidate.vaults.contains_key(p)) {
+                        return Err(ChainError::InvalidVault);
+                    }
+                    state.apply(config, tx, fee, &mut candidate.balances)?;
+                }
+                (None, None, None) => {}
+                _ => return Err(ChainError::InvalidFee),
+            }
+            candidate.apply(
+                tx,
+                &self.config.chain_id,
+                self.config.allow_legacy_transactions,
+                height,
+            )?;
+        }
+        Ok(candidate)
+    }
+
+    pub fn verify_integrity(&self) -> Result<(), ChainError> {
+        if self.blocks.is_empty() {
+            return Err(ChainError::InvalidIndex);
+        }
+        let mut rebuilt = Blockchain::new(self.config.clone())?;
+        if self.blocks.first() != rebuilt.blocks.first() {
+            return Err(ChainError::GenesisMismatch);
+        }
+        for block in self.blocks.iter().skip(1) {
+            rebuilt.append_block(block.clone())?;
+        }
+        if rebuilt.ledger != self.ledger {
+            return Err(ChainError::InvalidSignature);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use rand::rngs::OsRng;
+
+    fn key() -> SigningKey {
+        SigningKey::generate(&mut OsRng)
+    }
+    fn address(key: &SigningKey) -> String {
+        hex::encode(key.verifying_key().as_bytes())
+    }
+
+    #[test]
+    fn genesis_allocations_are_recorded() {
+        let owner = key();
+        let validator = key();
+        let mut allocations = BTreeMap::new();
+        allocations.insert(address(&owner), 500);
+        let cfg = ChainConfig::new(
+            [address(&validator)].into_iter().collect(),
+            Some(1_000),
+            allocations,
+            1,
+        );
+        let chain = Blockchain::new(cfg).unwrap();
+        assert_eq!(chain.ledger.total_supply(), 500);
+        assert_eq!(chain.ledger.balance(&address(&owner)), 500);
+    }
+
+    #[test]
+    fn rejects_genesis_above_custom_supply_cap() {
+        let owner = key();
+        let validator = key();
+        let mut allocations = BTreeMap::new();
+        allocations.insert(address(&owner), 501);
+        let cfg = ChainConfig::new(
+            [address(&validator)].into_iter().collect(),
+            Some(500),
+            allocations,
+            1,
+        );
+        assert_eq!(
+            Blockchain::new(cfg).unwrap_err(),
+            ChainError::SupplyExceeded
+        );
+    }
+}
