@@ -1,0 +1,20 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-e258da3959",
+  "height": 19,
+  "rewarded_blocks": 18,
+  "genesis_units": 200000000000000,
+  "issued_reward_units": 2443559253,
+  "supply_units": 200002443559253,
+  "validators": 4,
+  "verified_snapshots": 4,
+  "offline_blocks_checked": 5,
+  "signed_again": 4,
+  "app_hash": "63b33b0d4405b79142366787bea153183da436e73bf42bf5e22a66c15cdf91cc",
+  "voting_power": [
+    1,
+    2,
+    3,
+    4
+  ]
+}

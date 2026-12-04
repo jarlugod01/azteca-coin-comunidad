@@ -322,13 +322,19 @@ impl AztecaApp {
         height: u64,
         transactions: &[Transaction],
     ) -> Result<FinalizeResponse, AppError> {
+        self.finalize_with_commit(height, transactions, &[])
+    }
+
+    pub fn finalize_with_commit(&mut self, height: u64, transactions: &[Transaction],
+        votes: &[azteca_coin::emission::CommitVote]) -> Result<FinalizeResponse, AppError> {
         if self.pending.is_some() {
             return Err(AppError::PendingCommit);
         }
         if height != self.height.checked_add(1).ok_or(AppError::InvalidHeight)? {
             return Err(AppError::InvalidHeight);
         }
-        let ledger = self.chain.execute_at_height(transactions, height)?;
+        let mut ledger = self.chain.execute_at_height(transactions, height)?;
+        ledger.credit_commit(&self.chain.config, height - 1, votes)?;
         let app_hash = ledger.application_hash(&self.chain.config.chain_id, height)?;
         let response = FinalizeResponse {
             height,
@@ -508,7 +514,9 @@ fn validate_snapshot(snapshot: &Snapshot, expected: &ChainConfig) -> Result<(), 
         (None, None) => {}
         _ => return Err(AppError::InvalidSnapshot),
     }
-    if calculated_supply != snapshot.ledger.total_supply()
+    if (!expected.reward_accounts.is_empty()
+        && calculated_supply != azteca_coin::emission::scheduled_supply(snapshot.height.saturating_sub(1)))
+        || calculated_supply != snapshot.ledger.total_supply()
         || expected
             .max_supply
             .is_some_and(|cap| calculated_supply > cap)

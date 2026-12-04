@@ -30,6 +30,8 @@ fn decode_public_key(value: &str) -> Result<VerifyingKey, ChainError> {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ChainError {
+    #[error("invalid block reward configuration or commit")]
+    InvalidReward,
     #[error("invalid gas payment or veto reserve")]
     InvalidFee,
     #[error("invalid public key")]
@@ -328,6 +330,8 @@ impl Block {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainConfig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reward_accounts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gas: Option<fees::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +364,7 @@ impl ChainConfig {
             chain_id: String::new(),
             allow_legacy_transactions: true,
             gas: None,
+            reward_accounts: BTreeMap::new(),
             vault_veto_priority_height: None,
             validators,
             max_supply,
@@ -379,6 +384,7 @@ impl ChainConfig {
             chain_id: chain_id.into(),
             allow_legacy_transactions: false,
             gas: None,
+            reward_accounts: BTreeMap::new(),
             vault_veto_priority_height: None,
             validators,
             max_supply,
@@ -555,6 +561,18 @@ impl Blockchain {
         for validator in &config.validators {
             decode_public_key(validator)?;
         }
+        if !config.reward_accounts.is_empty() {
+            if config.max_supply != Some(emission::SUPPLY_CAP) || config.initial_allocations.len() != 2
+                || !config.initial_allocations.values().all(|v| *v == emission::FOUNDER_ALLOCATION)
+                || config.reward_accounts.len() != config.validators.len() {
+                return Err(ChainError::InvalidReward);
+            }
+            for validator in &config.validators {
+                let bytes = decode_public_key(validator)?.to_bytes();
+                let id = hex::encode_upper(&Sha256::digest(bytes)[..20]);
+                decode_public_key(config.reward_accounts.get(&id).ok_or(ChainError::InvalidReward)?)?;
+            }
+        }
         if config.genesis_timestamp == 0 {
             return Err(ChainError::InvalidGenesisTimestamp);
         }
@@ -601,6 +619,7 @@ impl Blockchain {
     }
 
     pub fn append_block(&mut self, block: Block) -> Result<(), ChainError> {
+        if !self.config.reward_accounts.is_empty() { return Err(ChainError::InvalidReward); }
         let previous = self.blocks.last().ok_or(ChainError::InvalidIndex)?;
         if block.index
             != previous

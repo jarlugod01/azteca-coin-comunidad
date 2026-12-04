@@ -93,7 +93,7 @@ enum FrameRead {
 }
 
 fn read_frame(stream: &mut TcpStream, timeout: Duration) -> io::Result<FrameRead> {
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     let mut length = 0usize;
     let mut shift = 0u32;
     let mut prefix_bytes = 0usize;
@@ -110,6 +110,10 @@ fn read_frame(stream: &mut TcpStream, timeout: Duration) -> io::Result<FrameRead
                 return Ok(FrameRead::Idle)
             }
             Err(error) => return Err(error),
+        }
+        // Start the frame budget when its first byte arrives, after any idle time.
+        if prefix_bytes == 0 {
+            deadline = Instant::now() + timeout;
         }
         prefix_bytes += 1;
         if shift >= usize::BITS || (shift == usize::BITS - 1 && byte[0] > 1) {
@@ -377,6 +381,19 @@ mod tests {
     }
 
     #[test]
+    fn idle_time_before_first_byte_does_not_consume_frame_budget() {
+        let (mut server, mut client) = connected_pair();
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            client.write_all(&[1]).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            client.write_all(&[42]).unwrap();
+        });
+        assert_eq!(read_frame(&mut server, Duration::from_millis(500)).unwrap(), FrameRead::Frame(vec![42]));
+        sender.join().unwrap();
+    }
+
+    #[test]
     fn idle_connection_can_receive_a_frame_after_idle_timeout() {
         let (mut server, mut client) = connected_pair();
         assert_eq!(
@@ -441,6 +458,7 @@ mod tests {
     #[test]
     fn block_method_labels_include_height_without_transaction_bytes() {
         let request = wire::Request::FinalizeBlock {
+            votes: vec![],
             height: 27,
             txs: vec![b"private-payload-marker".to_vec()],
         };

@@ -1,0 +1,96 @@
+{
+  "genesis_time": "2026-12-04T16:53:59.529485841Z",
+  "chain_id": "azt-linux-prueba-c2e49026db",
+  "initial_height": "0",
+  "consensus_params": {
+    "block": {
+      "max_bytes": "22020096",
+      "max_gas": "-1"
+    },
+    "evidence": {
+      "max_age_num_blocks": "100000",
+      "max_age_duration": "172800000000000",
+      "max_bytes": "1048576"
+    },
+    "validator": {
+      "pub_key_types": [
+        "ed25519"
+      ]
+    },
+    "version": {
+      "app": "0"
+    },
+    "abci": {
+      "vote_extensions_enable_height": "0"
+    },
+    "authority": {
+      "authority": ""
+    }
+  },
+  "validators": [
+    {
+      "address": "AB1AC814A65BA495C0E0BF550AFC96AB205FAFC2",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "JZm4Ym7UxH7qWpdkSQExHan876DP8bwvJytbwkwyAZQ="
+      },
+      "power": "1",
+      "name": "node0"
+    },
+    {
+      "address": "18E602952EE58964A762A60B333BAD79C171E81D",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "Z7EhMGIFnBsvKRBVxe1F+9mf9Tn6KVtT+K5HHvd/83s="
+      },
+      "power": "1",
+      "name": "node1"
+    },
+    {
+      "address": "251041758212BD4733B50EE0DE60006B1793951D",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "+zhp5tfWpD+ntdpr6geTP86A8wKTI27by0m+n/xHqWQ="
+      },
+      "power": "1",
+      "name": "node2"
+    },
+    {
+      "address": "927CA0A226385F042FC9F159465054BC43ED80DC",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "KyDfdGVoRWVwSGQdqO1VSXR6kk6j2MTBd3BUbJ1wj4M="
+      },
+      "power": "1",
+      "name": "node3"
+    }
+  ],
+  "app_hash": "",
+  "app_state": {
+    "chain_id": "azt-linux-prueba-c2e49026db",
+    "allow_legacy_transactions": false,
+    "validators": [
+      "2599b8626ed4c47eea5a97644901311da9fcefa0cff1bc2f272b5bc24c320194",
+      "2b20df74656845657048641da8ed5549747a924ea3d8c4c17770546c9d708f83",
+      "67b1213062059c1b2f291055c5ed45fbd99ff539fa295b53f8ae471ef77ff37b",
+      "fb3869e6d7d6a43fa7b5da6bea07933fce80f30293236edbcb49be9ffc47a964"
+    ],
+    "max_supply": 10100000000000000,
+    "initial_allocations": {
+      "a08612a5a6ec98bdace2f400c3bd4e0a5f74881bca97f70841dcbbfd4a040681": 100000000000000,
+      "67a820b66bf6de7ed57dd439d71cfcf6e4299b51133f9eaf0c3bb2dd8b7dbb7c": 100000000000000
+    },
+    "genesis_timestamp": 1,
+    "gas": {
+      "allocations": {},
+      "charge": 20,
+      "native_azt": {}
+    },
+    "reward_accounts": {
+      "AB1AC814A65BA495C0E0BF550AFC96AB205FAFC2": "160534ed8750a36eafa371a5660dcc95c3236e8f5ca96c1f3305d084027b16d4",
+      "18E602952EE58964A762A60B333BAD79C171E81D": "abcce5269c06ecb9f52695f1947f4719f181e8d59cc453fd6491a419787b8654",
+      "251041758212BD4733B50EE0DE60006B1793951D": "dc5efe4cfbc3c7e09258456e73bd81be07cb3ed5ef349320dbc02c2f64d32122",
+      "927CA0A226385F042FC9F159465054BC43ED80DC": "690fdde7dd193a64ca6494e7134a71bc0ce048890e78e0c22e654008713e0c73"
+    }
+  }
+}

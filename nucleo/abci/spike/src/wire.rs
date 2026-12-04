@@ -40,6 +40,7 @@ pub enum Request {
         extension: Vec<u8>,
     },
     FinalizeBlock {
+        votes: Vec<azteca_coin::emission::CommitVote>,
         height: u64,
         txs: Vec<Vec<u8>>,
     },
@@ -171,6 +172,21 @@ fn all_byte_fields(fields: &[(u32, Value<'_>)], tag: u32) -> Result<Vec<Vec<u8>>
     }
     Ok(result)
 }
+fn commit_votes(data: &[u8]) -> Result<Vec<azteca_coin::emission::CommitVote>, WireError> {
+    let mut result = Vec::new();
+    for (tag, value) in fields(data)? {
+        if tag != 2 { continue; }
+        let Value::Bytes(bytes) = value else { return Err(WireError::InvalidProtobuf); };
+        let vote = fields(bytes)?;
+        let validator = fields(byte_field(&vote, 1).ok_or(WireError::InvalidProtobuf)?)?;
+        let address = byte_field(&validator, 1).ok_or(WireError::InvalidProtobuf)?;
+        let flag = int_field(&vote, 3);
+        if address.len() != 20 || !(1..=3).contains(&flag) { return Err(WireError::InvalidProtobuf); }
+        result.push((hex::encode_upper(address), int_field(&validator, 3), flag == 2));
+    }
+    Ok(result)
+}
+
 fn int_field(fields: &[(u32, Value<'_>)], tag: u32) -> u64 {
     fields
         .iter()
@@ -275,6 +291,7 @@ pub fn decode_request(input: &[u8]) -> Result<Request, WireError> {
             extension: byte_field(&nested, 4).unwrap_or_default().to_vec(),
         },
         20 => Request::FinalizeBlock {
+            votes: commit_votes(byte_field(&nested, 2).unwrap_or_default())?,
             height: int_field(&nested, 5),
             txs: all_byte_fields(&nested, 1)?,
         },
@@ -424,11 +441,11 @@ pub fn dispatch(app: &mut AztecaApp, request: Request, data_dir: &Path) -> Vec<u
             push_uint(&mut p, 1, if extension.is_empty() { 1 } else { 2 });
             wrap_response(20, &p)
         }
-        Request::FinalizeBlock { height, txs } => {
+        Request::FinalizeBlock { height, txs, votes } => {
             let parsed: Result<Vec<_>, _> = txs.iter().map(|bytes| tx_from_bytes(bytes)).collect();
             match parsed {
                 Err(error) => exception(&format!("invalid transaction encoding: {error}")),
-                Ok(transactions) => match app.finalize_block(height, &transactions) {
+                Ok(transactions) => match app.finalize_with_commit(height, &transactions, &votes) {
                     Err(error) => exception(&error.to_string()),
                     Ok(result) => {
                         let mut p = Vec::new();
@@ -662,6 +679,7 @@ mod tests {
         let response = dispatch(
             &mut app,
             Request::FinalizeBlock {
+                votes: vec![],
                 height: 1,
                 txs: vec![serde_json::to_vec(&tx).unwrap()],
             },

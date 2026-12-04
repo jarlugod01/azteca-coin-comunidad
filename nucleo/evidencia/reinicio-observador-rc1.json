@@ -1,0 +1,25 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-c2e49026db",
+  "genesis_sha256": "4e62379830b0c335366d186e20fa1217a308446f48517910c60ac0b58bf7e3a0",
+  "validators": 4,
+  "ubuntu_vm_count": 1,
+  "stopped_heights": [
+    15,
+    15,
+    15,
+    15
+  ],
+  "verified_height": 18,
+  "payment_tx": "6B51CD44F63E985793485A35449674248848C801338490D710F8BC03DFD134E4",
+  "payment_height": 7,
+  "payment_from_validator_reward_units": 12345,
+  "fee_units": 20,
+  "supply_units": 200002307805962,
+  "common_app_hash": "6c4d3a41f7860bbce8721caec3aafb6d923cc10f1d091f5c957d115bc25ddd50",
+  "commit_timeout_seconds": 30,
+  "observer_voting_power": 0,
+  "observer_common_height": 19,
+  "observer_block_hash": "A2C5E8B54283DE4B00E15F28939A3D97B47CCEB7EA93E0321909748C15DFB52A",
+  "observer_payment_verified": true
+}

@@ -41,3 +41,28 @@ python3 ensayo_lotes.py --comet "$(command -v cometbft)" \
 ```
 
 El ensayo usa una cotización fija ficticia. La opción `--moneda azt-arranque` prueba el cobro en AZT antes de disponer de una referencia de mercado. El firmador de ejemplo trabaja con claves locales de laboratorio. El directorio de vectores contiene una frase BIP-39 pública de prueba.
+
+## Candidato de ensayo con recompensas
+
+El [génesis del ensayo persistente](evidencia/genesis-ensayo-rc1.json) identifica la cadena `azt-linux-prueba-c2e49026db`. Su SHA-256 es `4e62379830b0c335366d186e20fa1217a308446f48517910c60ac0b58bf7e3a0`. Todos los saldos y claves públicas de ese génesis son de laboratorio. La recompensa de cada bloque se abona en el siguiente según el poder de voto de quienes lo firmaron. El gas se paga con AZT. El reparto de comisiones sigue pendiente.
+
+Para repetir la prueba con una red nueva y claves efímeras:
+
+```sh
+python3 ensayo_recompensas.py --comet "$(command -v cometbft)" \
+  --adapter "$PWD/abci/spike/target/release/azteca-abci-spike" --output resultado.json
+```
+
+En el ensayo persistente se gastó parte de una recompensa en el bloque 7 y se detuvieron los cuatro validadores a la altura 15. Al volver a arrancar se reconstruyeron los saldos esperados a partir de las firmas, el pago y la comisión. Un quinto nodo con identidad nueva sincronizó el historial y confirmó el pago con poder de voto cero. Los cinco procesos se probaron en una sola VM Ubuntu. [Registro de recuperación y sincronización](evidencia/reinicio-observador-rc1.json)
+
+### Conectar un observador
+
+El operador del ensayo debe facilitar un par alcanzable por una red autorizada. Los servicios de esta prueba escuchan en la interfaz local. Con una ruta al par, desde esta carpeta en Linux:
+
+```sh
+python3 observador.py --salida ./observador-local --par "$PAR_AZTECA"
+python3 red.py iniciar --nodo ./observador-local \
+  --adaptador "$PWD/abci/spike/target/release/azteca-abci-spike"
+```
+
+`PAR_AZTECA` tiene el formato `id-del-par@host:puerto`. El preparador verifica la huella del génesis y genera la identidad del observador en el equipo del operador. Su RPC local queda en `http://127.0.0.1:55221`. El ingreso de este nodo conserva el conjunto de cuatro validadores.

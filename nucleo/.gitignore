@@ -1,6 +1,7 @@
 target/
 __pycache__/
 red-local/
+observador-local/
 *.key
 *.db
 *.db-journal

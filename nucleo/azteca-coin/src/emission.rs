@@ -1,4 +1,4 @@
-//! Proposed AZT schedule in smallest units. It does not credit any accounts.
+//! AZT schedule and opt-in commit rewards, in the smallest AZT units.
 use crate::Amount;
 
 const UNIT: Amount = 100_000_000;
@@ -54,9 +54,90 @@ pub fn block_reward(height: u64) -> Amount {
     scheduled_supply(height) - scheduled_supply(height - 1)
 }
 
+/// Votes come from the consensus engine's decided commit for the previous block.
+pub type CommitVote = (String, u64, bool);
+
+impl crate::Ledger {
+    pub fn credit_commit(&mut self, config: &crate::ChainConfig, voted_height: u64, votes: &[CommitVote])
+        -> Result<(), crate::ChainError>
+    {
+        use crate::ChainError::InvalidReward;
+        use std::collections::{BTreeMap, BTreeSet};
+        if config.reward_accounts.is_empty() { return Ok(()); }
+        if voted_height == 0 {
+            return if votes.is_empty() && self.total_supply == GENESIS_SUPPLY { Ok(()) } else { Err(InvalidReward) };
+        }
+        if self.total_supply != scheduled_supply(voted_height - 1) || votes.len() != config.reward_accounts.len() {
+            return Err(InvalidReward);
+        }
+        let mut seen = BTreeSet::new();
+        let mut signed = Vec::new();
+        let mut total_power = 0u128;
+        let mut signed_power = 0u128;
+        for (address, power, committed) in votes {
+            let account = config.reward_accounts.get(address).ok_or(InvalidReward)?;
+            if *power == 0 || *power > i64::MAX as u64 || !seen.insert(address) { return Err(InvalidReward); }
+            let weight = u128::from(*power);
+            total_power += weight;
+            if *committed {
+                signed.push((address, account, weight));
+                signed_power += weight;
+            }
+        }
+        if signed_power * 3 <= total_power * 2 { return Err(InvalidReward); }
+        let reward = block_reward(voted_height);
+        let mut left = reward;
+        let mut shares = Vec::new();
+        for (address, account, weight) in signed {
+            let product = u128::from(reward) * weight;
+            let share = (product / signed_power) as u64;
+            left -= share;
+            shares.push((std::cmp::Reverse(product % signed_power), address, account, share));
+        }
+        shares.sort_unstable();
+        // Largest remainder; the consensus address breaks ties deterministically.
+        let mut updates = BTreeMap::new();
+        for (index, (_, _, account, share)) in shares.into_iter().enumerate() {
+            let balance = updates.entry(account.clone()).or_insert_with(|| self.balance(account));
+            *balance = balance.checked_add(share + u64::from((index as u64) < left)).ok_or(InvalidReward)?;
+        }
+        self.balances.extend(updates);
+        self.total_supply = scheduled_supply(voted_height);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_rewards_reject_duplicates_missing_quorum_and_repeat_payment() {
+        use crate::{ChainConfig, ChainError, Ledger};
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut config = ChainConfig::new(BTreeSet::new(), Some(SUPPLY_CAP), BTreeMap::new(), 1);
+        let mut votes = Vec::new();
+        for id in ["a", "b", "c"] {
+            config.reward_accounts.insert(id.into(), id.into());
+            votes.push((id.into(), 1, true));
+        }
+        let mut state = Ledger { total_supply: GENESIS_SUPPLY, ..Ledger::default() };
+        let mut duplicate = votes.clone();
+        duplicate[1] = duplicate[0].clone();
+        assert_eq!(state.credit_commit(&config, 1, &duplicate), Err(ChainError::InvalidReward));
+        let mut insufficient = votes.clone();
+        insufficient[0].2 = false;
+        assert_eq!(state.credit_commit(&config, 1, &insufficient), Err(ChainError::InvalidReward));
+        assert!(state.balances.is_empty());
+        let mut reversed = state.clone();
+        state.credit_commit(&config, 1, &votes).unwrap();
+        votes.reverse();
+        reversed.credit_commit(&config, 1, &votes).unwrap();
+        assert_eq!(state, reversed);
+        assert_eq!(state.balances.values().sum::<u64>(), block_reward(1));
+        assert_eq!(state.credit_commit(&config, 1, &votes), Err(ChainError::InvalidReward));
+        assert_eq!(state, reversed);
+    }
 
     #[test]
     fn genesis_halvings_and_cap() {
