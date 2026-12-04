@@ -5,3 +5,6 @@ observador-local/
 *.key
 *.db
 *.db-journal
+/carga-rc2.json
+/resultado-tesoreria.json
+/reparto-local.json

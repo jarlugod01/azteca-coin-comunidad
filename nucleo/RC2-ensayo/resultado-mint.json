@@ -1,0 +1,11 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-584d9c8c8e",
+  "observer_power": 0,
+  "verified_snapshot": 21,
+  "snapshot_sha256": "7d4f56921de3cda7a13d2f9dabe6d4c665ba28ade65741ee8f5ce128f967ef95",
+  "tx": "377A50504AC570A3BD964924F2A915206FD4D2E4EA86ABBB515C3F4C8DC1A7B8",
+  "before_restart": 46,
+  "after_restart": 50,
+  "last_block_hash": "4A253E30AC764361189B81D2F40D3A5C5544EB25AB8C9869D5379D1A9BA8FB5D"
+}

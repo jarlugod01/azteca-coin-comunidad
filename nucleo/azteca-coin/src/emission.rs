@@ -58,7 +58,7 @@ pub fn block_reward(height: u64) -> Amount {
 pub type CommitVote = (String, u64, bool);
 
 impl crate::Ledger {
-    pub fn credit_commit(&mut self, config: &crate::ChainConfig, voted_height: u64, votes: &[CommitVote])
+    pub fn credit_commit(&mut self, config: &crate::ChainConfig, voted_height: u64, votes: &[CommitVote], previous_fees: Amount)
         -> Result<(), crate::ChainError>
     {
         use crate::ChainError::InvalidReward;
@@ -86,20 +86,40 @@ impl crate::Ledger {
         }
         if signed_power * 3 <= total_power * 2 { return Err(InvalidReward); }
         let reward = block_reward(voted_height);
-        let mut left = reward;
-        let mut shares = Vec::new();
-        for (address, account, weight) in signed {
-            let product = u128::from(reward) * weight;
-            let share = (product / signed_power) as u64;
-            left -= share;
-            shares.push((std::cmp::Reverse(product % signed_power), address, account, share));
-        }
-        shares.sort_unstable();
-        // Largest remainder; the consensus address breaks ties deterministically.
         let mut updates = BTreeMap::new();
-        for (index, (_, _, account, share)) in shares.into_iter().enumerate() {
-            let balance = updates.entry(account.clone()).or_insert_with(|| self.balance(account));
-            *balance = balance.checked_add(share + u64::from((index as u64) < left)).ok_or(InvalidReward)?;
+        let mut pools = vec![reward];
+        let mut next_gas = None;
+        if let Some(treasury) = &config.fee_treasury {
+            let gas = self.gas.as_ref().ok_or(InvalidReward)?;
+            let outstanding = gas.collected.checked_sub(previous_fees).ok_or(InvalidReward)?;
+            let odd = previous_fees % 2 == 1;
+            let validator_share = previous_fees / 2 + u64::from(odd && gas.validator_gets_next_odd);
+            let treasury_share = previous_fees - validator_share;
+            let balance = self.balance(treasury).checked_add(treasury_share).ok_or(InvalidReward)?;
+            updates.insert(treasury.clone(), balance);
+            pools.push(validator_share);
+            next_gas = Some((outstanding, gas.validator_gets_next_odd ^ odd));
+        }
+        for pool in pools {
+            if pool == 0 { continue; }
+            let mut left = pool;
+            let mut shares = Vec::new();
+            for &(address, account, weight) in &signed {
+                let product = u128::from(pool) * weight;
+                let share = (product / signed_power) as u64;
+                left -= share;
+                shares.push((std::cmp::Reverse(product % signed_power), address, account, share));
+            }
+            shares.sort_unstable();
+            for (index, (_, _, account, share)) in shares.into_iter().enumerate() {
+                let balance = updates.entry(account.clone()).or_insert_with(|| self.balance(account));
+                *balance = balance.checked_add(share + u64::from((index as u64) < left)).ok_or(InvalidReward)?;
+            }
+        }
+        if let Some((outstanding, next_odd)) = next_gas {
+            let gas = self.gas.as_mut().ok_or(InvalidReward)?;
+            gas.collected = outstanding;
+            gas.validator_gets_next_odd = next_odd;
         }
         self.balances.extend(updates);
         self.total_supply = scheduled_supply(voted_height);
@@ -124,19 +144,39 @@ mod tests {
         let mut state = Ledger { total_supply: GENESIS_SUPPLY, ..Ledger::default() };
         let mut duplicate = votes.clone();
         duplicate[1] = duplicate[0].clone();
-        assert_eq!(state.credit_commit(&config, 1, &duplicate), Err(ChainError::InvalidReward));
+        assert_eq!(state.credit_commit(&config, 1, &duplicate, 0), Err(ChainError::InvalidReward));
         let mut insufficient = votes.clone();
         insufficient[0].2 = false;
-        assert_eq!(state.credit_commit(&config, 1, &insufficient), Err(ChainError::InvalidReward));
+        assert_eq!(state.credit_commit(&config, 1, &insufficient, 0), Err(ChainError::InvalidReward));
         assert!(state.balances.is_empty());
         let mut reversed = state.clone();
-        state.credit_commit(&config, 1, &votes).unwrap();
+        state.credit_commit(&config, 1, &votes, 0).unwrap();
         votes.reverse();
-        reversed.credit_commit(&config, 1, &votes).unwrap();
+        reversed.credit_commit(&config, 1, &votes, 0).unwrap();
         assert_eq!(state, reversed);
         assert_eq!(state.balances.values().sum::<u64>(), block_reward(1));
-        assert_eq!(state.credit_commit(&config, 1, &votes), Err(ChainError::InvalidReward));
+        assert_eq!(state.credit_commit(&config, 1, &votes, 0), Err(ChainError::InvalidReward));
         assert_eq!(state, reversed);
+    }
+
+    #[test]
+    fn fees_wait_for_their_signers_and_only_rewards_increase_supply() {
+        use crate::{fees, ChainConfig, Ledger};
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut config = ChainConfig::new(BTreeSet::new(), Some(SUPPLY_CAP), BTreeMap::new(), 1);
+        config.reward_accounts.insert("v".into(), "shared".into());
+        config.fee_treasury = Some("shared".into());
+        let mut ledger = Ledger { total_supply: GENESIS_SUPPLY, gas: Some(fees::State {
+            balances: BTreeMap::new(), reserves: BTreeMap::new(), collected: 10, validator_gets_next_odd: false,
+        }), ..Ledger::default() };
+        let votes = vec![("v".into(), 1, true)];
+        ledger.credit_commit(&config, 1, &votes, 4).unwrap();
+        assert_eq!(ledger.balance("shared"), block_reward(1) + 4);
+        assert_eq!(ledger.total_supply(), scheduled_supply(1));
+        assert_eq!(ledger.gas.as_ref().unwrap().collected, 6);
+        ledger.credit_commit(&config, 2, &votes, 6).unwrap();
+        assert_eq!(ledger.gas.as_ref().unwrap().collected, 0);
+        assert_eq!(ledger.balance("shared"), block_reward(1) + block_reward(2) + 10);
     }
 
     #[test]

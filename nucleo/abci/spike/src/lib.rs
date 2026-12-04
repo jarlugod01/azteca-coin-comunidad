@@ -334,7 +334,8 @@ impl AztecaApp {
             return Err(AppError::InvalidHeight);
         }
         let mut ledger = self.chain.execute_at_height(transactions, height)?;
-        ledger.credit_commit(&self.chain.config, height - 1, votes)?;
+        let previous_fees = self.chain.ledger.gas.as_ref().map_or(0, |g| g.collected);
+        ledger.credit_commit(&self.chain.config, height - 1, votes, previous_fees)?;
         let app_hash = ledger.application_hash(&self.chain.config.chain_id, height)?;
         let response = FinalizeResponse {
             height,
@@ -458,9 +459,16 @@ impl AztecaApp {
         let config = self.chain.config.gas.as_ref()?;
         let mut result = serde_json::json!({"balance": gas.balances.get(address).copied().unwrap_or(0),
             "reserve": gas.reserves.get(address), "collected": gas.collected, "charge": config.charge});
+        if let Some(treasury) = &self.chain.config.fee_treasury {
+            result["fee_treasury"] = serde_json::json!(treasury);
+            result["pending_fee_units"] = serde_json::json!(gas.collected);
+        }
         if let Some(native) = &config.native_azt {
             result["asset"] = serde_json::json!("AZT");
             result["balance"] = serde_json::json!(self.balance(address));
+            if let Some(t) = self.chain.ledger.treasury() {
+                result["treasury_devices"] = serde_json::to_value(t).expect("serializable treasury");
+            }
             result["mxn_cents_per_azt"] = serde_json::json!(native.mxn_cents_per_azt);
         }
         if let Some(rates) = &config.transfer_rates {
@@ -482,6 +490,11 @@ fn validate_snapshot(snapshot: &Snapshot, expected: &ChainConfig) -> Result<(), 
     }
     if serde_json::to_value(&snapshot.config)? != serde_json::to_value(expected)? {
         return Err(AppError::WrongChain);
+    }
+    match (snapshot.ledger.treasury(), &expected.treasury_devices) {
+        (None, None) => {}
+        (Some(t), Some(keys)) if expected.fee_treasury.as_deref().is_some_and(|a| t.consistent(a, keys)) => {}
+        _ => return Err(AppError::InvalidSnapshot),
     }
     let expected_hash = snapshot
         .ledger

@@ -28,6 +28,8 @@ pub struct Policy {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    TreasuryPay { epoch: u64, signers: [u8; 2] },
+    TreasuryRotate { epoch: u64, signers: [u8; 2], slot: u8, new_key: String },
     Open { policy: Policy },
     Pay,
     Request,
@@ -154,6 +156,7 @@ pub(crate) fn apply(
         (_, Some(vault)) => vault.clone(),
     };
     let roles: &[&str] = match &auth.action {
+        Action::TreasuryPay { .. } | Action::TreasuryRotate { .. } => return Err(ChainError::InvalidVault),
         Action::Open { .. } | Action::Pay | Action::Release { .. } => &[&vault.policy.operator],
         Action::Request => &[&vault.policy.operator, &vault.policy.approver],
         Action::Cancel { .. } | Action::Freeze => &[&vault.policy.veto],
@@ -181,6 +184,7 @@ pub(crate) fn apply(
     }
 
     let transfers = match &auth.action {
+        Action::TreasuryPay { .. } | Action::TreasuryRotate { .. } => return Err(ChainError::InvalidVault),
         Action::Pay => {
             if vault.frozen || !vault.policy.beneficiaries.contains(&tx.recipient) {
                 return Err(ChainError::InvalidVault);

@@ -2,6 +2,14 @@
 
 La bóveda es una opción de custodia que se ensaya con fondos ficticios. Combina una firma clásica (Ed25519) con una firma poscuántica (ML-DSA-44) para autorizar gastos. El diseño también contempla una autorización separada para operaciones sensibles mediante SLH-DSA-SHA2-128s. Su activación en la red principal sigue pendiente.
 
+## Tesorería con dos firmas de tres
+
+La [política de tesorería](nucleo/azteca-coin/src/treasury.rs) es independiente del veto descrito abajo. Se activa desde un génesis nuevo con tres claves públicas ML-DSA-44 distintas en `app_state.treasury_devices` y una dirección en `fee_treasury`. Cualquier pareja puede autorizar un pago individual o sustituir una de las claves. No hay firma obligatoria del fundador. Una clave sola no permite gastar. Perder dos claves sin copias de recuperación impediría el acceso.
+
+Cada relevo requiere dos firmas vigentes y una prueba firmada por la clave entrante. Se incrementa la generación de la política y se registra la huella de la clave retirada para impedir su reutilización. Las órdenes anteriores caducan. La tesorería usa un pagador externo para el gas de bóveda. El código rechaza los pagos ordinarios y los lotes que intentan saltarse la política.
+
+El [ensayo posterior a RC2](nucleo/resultado-tesoreria-2-de-3.json) confirmó las tres parejas, dos relevos y un pago después del reinicio. Se rechazaron 17 casos inválidos. Las tres identidades se simularon en una sola máquina. Faltan las pruebas con tres dispositivos independientes y una auditoría externa. El consenso y el patrocinio del gas siguen utilizando Ed25519.
+
 ## Cómo funciona el veto
 
 Una solicitud sujeta a demora debe esperar un número de bloques antes de poder ejecutarse. Durante ese plazo, el titular de una clave de veto separada puede cancelarla. El tiempo disponible depende de cuánto tardan los validadores en producir bloques y de cuándo recibe la alerta el titular.

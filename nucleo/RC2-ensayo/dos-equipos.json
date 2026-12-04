@@ -1,0 +1,15 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-d563d50d2a",
+  "genesis_sha256": "a1b5c625755ea72d64965e0c81d0c076c6866e40784c4ed8c916430543991904",
+  "validators_ubuntu": 2,
+  "validators_mint": 2,
+  "submitted_via": "Mint",
+  "payment_height": 5,
+  "tx": "4E852E394810CF237AD16975620EDACBB8E967072C2640730D3B4B8F3CD3712F",
+  "verified_height": 6,
+  "app_hash": "dde01f75686a5039f649a8ea2cc93c251027546c1792cef26429b7871e8bbd31",
+  "treasury_units": 17500000,
+  "validator_units": 17500000,
+  "recipients": 5
+}

@@ -18,6 +18,17 @@ pub struct NativeFees {
     pub mxn_cents_per_azt: Option<u64>,
 }
 
+fn fee_cents(amount: Amount, price: u64) -> u128 {
+    let numerator = u128::from(amount) * u128::from(price);
+    let denominator = 10_000 * 10u128.pow(crate::DECIMALS.into());
+    (numerator / denominator + u128::from(numerator % denominator >= denominator / 2))
+        .clamp(10, 500)
+}
+
+fn batch_total(total: u128, recipients: usize) -> u128 {
+    if recipients >= 5 { (total * 7 + 5) / 10 } else { total }
+}
+
 impl NativeFees {
     pub fn charge(&self, tx: &Transaction, base: Amount) -> Result<Amount, ChainError> {
         if base == 0 || self.mxn_cents_per_azt == Some(0) { return Err(ChainError::InvalidFee); }
@@ -26,16 +37,11 @@ impl NativeFees {
         let unit = 10u128.pow(crate::DECIMALS.into());
         for amount in payments.values() {
             total += match self.mxn_cents_per_azt {
-                Some(price) => {
-                    let numerator = u128::from(*amount) * u128::from(price);
-                    let denominator = 100 * unit;
-                    (numerator / denominator + u128::from(numerator % denominator >= denominator / 2))
-                        .clamp(200, 100_000)
-                }
+                Some(price) => fee_cents(*amount, price),
                 None => u128::from(base),
             };
         }
-        if payments.len() >= 5 { total = total.div_ceil(2); }
+        total = batch_total(total, payments.len());
         if let Some(price) = self.mxn_cents_per_azt {
             total = (total * unit).div_ceil(u128::from(price));
         }
@@ -49,18 +55,23 @@ pub struct TransferRates {
     pub gas_units_per_mxn_cent: u64,
 }
 
+#[test]
+fn transfer_fee_limits_and_batch_rounding() {
+    let unit = 10u64.pow(crate::DECIMALS.into());
+    for (amount, cents) in [(1, 10), (1050 * unit - 1, 10), (1050 * unit, 11),
+                            (10000 * unit, 100), (50000 * unit, 500), (u64::MAX, 500)] {
+        assert_eq!(fee_cents(amount, 100), cents);
+    }
+    assert_eq!(batch_total(55, 4), 55);
+    assert_eq!(batch_total(55, 5), 39);
+    assert_eq!(batch_total(2500, 5), 1750);
+}
+
 impl TransferRates {
     pub fn charge(&self, tx: &Transaction) -> Result<Amount, ChainError> {
         let payments = tx.payments_by_recipient()?;
-        let denominator = 100 * 10u128.pow(crate::DECIMALS.into());
-        let mut cents = 0u128;
-        for amount in payments.values() {
-            let numerator = u128::from(*amount) * u128::from(self.mxn_cents_per_azt);
-            let rounded = numerator / denominator
-                + u128::from(numerator % denominator >= denominator / 2);
-            cents += rounded.clamp(200, 100_000);
-        }
-        if payments.len() >= 5 { cents = cents.div_ceil(2); }
+        let total = payments.values().map(|&amount| fee_cents(amount, self.mxn_cents_per_azt)).sum();
+        let cents = batch_total(total, payments.len());
         let cents = u64::try_from(cents).map_err(|_| ChainError::ArithmeticOverflow)?;
         cents.checked_mul(self.gas_units_per_mxn_cent).ok_or(ChainError::ArithmeticOverflow)
     }
@@ -90,6 +101,9 @@ pub struct State {
     pub balances: BTreeMap<String, Amount>,
     pub reserves: BTreeMap<String, Reserve>,
     pub collected: Amount,
+    // Alternate the indivisible unit across odd block totals, including after restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validator_gets_next_odd: bool,
 }
 
 impl State {
@@ -106,7 +120,7 @@ impl State {
             decode_public_key(address)?;
             sum.checked_add(*amount).ok_or(ChainError::ArithmeticOverflow)
         })?;
-        Ok(Self { balances: config.allocations.clone(), reserves: BTreeMap::new(), collected: 0 })
+        Ok(Self { balances: config.allocations.clone(), reserves: BTreeMap::new(), collected: 0, validator_gets_next_odd: false })
     }
 
     pub(super) fn apply(&mut self, config: &Config, tx: &Transaction, fee: &Authorization, native_balances: &mut BTreeMap<String, Amount>) -> Result<(), ChainError> {

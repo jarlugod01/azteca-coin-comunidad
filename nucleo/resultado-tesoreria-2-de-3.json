@@ -1,0 +1,37 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-cccf6940fd",
+  "genesis_sha256": "765ab5f7a33cd92410e614b254aeb5fd4568dc5f5f117e07105fc194ce19946b",
+  "validators": 4,
+  "physical_signing_hosts": 1,
+  "simulated_devices": 3,
+  "threshold": 2,
+  "pairs": [
+    "01",
+    "02",
+    "12"
+  ],
+  "rotations": 2,
+  "post_restart_payment": true,
+  "negative_cases": [
+    "ordinary_key",
+    "treasury_as_gas_sponsor",
+    "ordinary_batch",
+    "single",
+    "copied_key",
+    "duplicate_slot",
+    "unknown_slot",
+    "wrong_device",
+    "modified_amount",
+    "replay",
+    "missing_incoming_proof",
+    "wrong_incoming_proof",
+    "existing_device",
+    "retired_device",
+    "recycled_device",
+    "stale_epoch",
+    "retired_after_restart"
+  ],
+  "payments": 4,
+  "treasury_fee_income_units": 60
+}

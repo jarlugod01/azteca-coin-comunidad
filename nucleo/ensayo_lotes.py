@@ -59,9 +59,9 @@ def run(args):
             config["gas"] = dict(charge=20, allocations={},
                                  native_azt=dict(mxn_cents_per_azt=None if startup else 1000))
         # Native quote fixture: 1 AZT = 10 MXN; launch fixture: 20 atomic units per destination.
-        batch_fee = 50 if startup else (25 * UNIT if native else 5000)
-        four_fee = 80 if startup else (8 * UNIT // 10 if native else 1600)
-        single_fee = 20 if startup else (2 * UNIT // 10 if native else 400)
+        batch_fee = 70 if startup else (35 * UNIT // 100 if native else 70)
+        four_fee = 80 if startup else (4 * UNIT // 100 if native else 80)
+        single_fee = 20 if startup else (UNIT // 100 if native else 20)
         encoded = (json.dumps(genesis, indent=2) + "\n").encode()
         manifest["genesis_sha256"] = sha256(encoded).hexdigest()
         endpoints = []
@@ -112,17 +112,18 @@ def run(args):
         tampered = json.loads(json.dumps(batch))
         tampered["additional_payments"][-1]["amount"] -= 1
         send(tampered, False)
+        send(order(payments, 50 if startup else (25 * UNIT if native else 5000)), False)
         send(order(payments[:4], 4000), False)
         send(order(payments[:4] + [payments[0]], 5000), False)
         send(order(payments[:4] + [(address(owner), UNIT)], 5000), False)
         send(order(payments[:4] + [(receivers[4], 0)], 5000), False)
         # Correct fee and sufficient gas, but combined AZT exceeds the owner's balance.
         tiny = [(r, 1) for r in receivers]
-        oversized_fee = 50 if startup else (504 * UNIT // 10 if native else 50800)
+        oversized_fee = 70 if startup else (378 * UNIT // 1000 if native else 756)
         send(order(tiny[:4] + [(receivers[4], start)], oversized_fee), False)
         if native:
             # Principal alone fits exactly. Principal plus its legitimate fee does not.
-            send(order([(receivers[0], start)], 20 if startup else 100 * UNIT), False)
+            send(order([(receivers[0], start)], 20 if startup else UNIT // 2), False)
         balances(0, [0]*5, 0)
         def via_wallet(outputs, fee, confirmation):
             from cartera_pagos import azt
@@ -139,7 +140,7 @@ def run(args):
             assert f"Comisión: {azt(fee)} AZT\n" in result.stdout
             assert f"Total: {azt(sum(n for _, n in outputs) + fee)} AZT\n" in result.stdout
             assert ("Pago confirmado en bloque" in result.stdout) == (confirmation == "ENVIAR")
-            assert ("Descuento por lote aplicado" in result.stdout) == (len(set(r for r, _ in outputs)) >= 5)
+            assert ("Descuento por lote aplicado: 30 %" in result.stdout) == (len(set(r for r, _ in outputs)) >= 5)
         if args.firmador:
             if not native:
                 raise ValueError("La cartera requiere gas en AZT")

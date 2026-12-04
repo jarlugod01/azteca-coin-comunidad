@@ -12,6 +12,21 @@ cargo test --release --locked --manifest-path abci/spike/Cargo.toml
 cargo build --release --locked --manifest-path abci/spike/Cargo.toml --bins --example vault_sign
 ```
 
+## Reproducir las pruebas de RC2 y tesorería
+
+Consulta las [evidencias y el explorador](RC2-ensayo/). Usa los binarios compilados arriba con Python 3.12, `cryptography` 41 o posterior y CometBFT 0.39.0 en el PATH. Ejecuta los ensayos en un directorio de trabajo de laboratorio desde esta carpeta. Se generan claves efímeras. El firmador de ejemplo guarda las claves de ensayo sin cifrar y no está preparado para dinero real.
+
+```sh
+python3 pruebas_genesis_rc2.py
+python3 ensayo_recompensas.py --comet "$(command -v cometbft)" --adapter "$PWD/abci/spike/target/release/azteca-abci-spike" --reparto --output reparto-local.json
+python3 carga_rc2.py
+python3 ensayo_tesoreria.py
+```
+
+Las dos últimas pruebas aceptan las variables de entorno `COMETBFT`, `AZT_ADAPTER` y, para tesorería, `AZT_SIGNER`. Los informes locales se escriben en `carga-rc2.json` y `resultado-tesoreria.json`. El control de génesis comprueba estructura y huellas públicas. No certifica el control físico de dispositivos.
+
+Las reglas de tarifas cambian la ejecución de los bloques. Para reproducir RC1 con sus reglas originales usa la revisión `44125b3`. No mezcles versiones de los validadores ni sustituyas el génesis de una red en marcha.
+
 ## Ejecutar cuatro validadores locales
 
 Se requiere Python 3.12 y el ejecutable `cometbft` versión 0.39.0 en el PATH. En una carpeta nueva, el preparador genera las cuatro identidades y un génesis de laboratorio. Desde esta carpeta:
@@ -44,7 +59,7 @@ El ensayo usa una cotización fija ficticia. La opción `--moneda azt-arranque` 
 
 ## Candidato de ensayo con recompensas
 
-El [génesis del ensayo persistente](evidencia/genesis-ensayo-rc1.json) identifica la cadena `azt-linux-prueba-c2e49026db`. Su SHA-256 es `4e62379830b0c335366d186e20fa1217a308446f48517910c60ac0b58bf7e3a0`. Todos los saldos y claves públicas de ese génesis son de laboratorio. La recompensa de cada bloque se abona en el siguiente según el poder de voto de quienes lo firmaron. El gas se paga con AZT. El reparto de comisiones sigue pendiente.
+El [génesis del ensayo persistente](evidencia/genesis-ensayo-rc1.json) identifica la cadena `azt-linux-prueba-c2e49026db`. Su SHA-256 es `4e62379830b0c335366d186e20fa1217a308446f48517910c60ac0b58bf7e3a0`. Todos los saldos y claves públicas de ese génesis son de laboratorio. La recompensa de cada bloque se abona en el siguiente según el poder de voto de quienes lo firmaron. El gas se paga con AZT. RC1 conservaba las comisiones sin repartir. RC2 ensaya el reparto a partes iguales entre tesorería y firmantes.
 
 Para repetir la prueba con una red nueva y claves efímeras:
 

@@ -11,6 +11,7 @@ use thiserror::Error;
 
 pub type Amount = u64; // smallest AZT units; 1 AZT = 100,000,000 units
 pub mod emission;
+pub mod treasury;
 pub const DECIMALS: u8 = 8;
 pub const PROTOCOL_VERSION: &str = "azteca-0.1";
 pub const CHAIN_ID_PROTOCOL_VERSION: &str = "azteca-0.2";
@@ -330,6 +331,10 @@ impl Block {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub treasury_devices: Option<[String; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_treasury: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reward_accounts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +369,8 @@ impl ChainConfig {
             chain_id: String::new(),
             allow_legacy_transactions: true,
             gas: None,
+            treasury_devices: None,
+            fee_treasury: None,
             reward_accounts: BTreeMap::new(),
             vault_veto_priority_height: None,
             validators,
@@ -384,6 +391,8 @@ impl ChainConfig {
             chain_id: chain_id.into(),
             allow_legacy_transactions: false,
             gas: None,
+            treasury_devices: None,
+            fee_treasury: None,
             reward_accounts: BTreeMap::new(),
             vault_veto_priority_height: None,
             validators,
@@ -397,6 +406,8 @@ impl ChainConfig {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    treasury: Option<treasury::Treasury>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gas: Option<fees::State>,
     balances: BTreeMap<String, Amount>,
     nonces: BTreeMap<String, u64>,
@@ -406,6 +417,8 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    pub fn treasury(&self) -> Option<&treasury::Treasury> { self.treasury.as_ref() }
+
     pub fn vault(&self, address: &str) -> Option<&vault::Vault> {
         self.vaults.get(address)
     }
@@ -432,6 +445,7 @@ impl Ledger {
             balances: &self.balances,
             nonces: &self.nonces,
             total_supply: self.total_supply,
+            treasury: &self.treasury,
             vaults: &self.vaults,
             gas: &self.gas,
         })
@@ -472,7 +486,13 @@ impl Ledger {
             .checked_add(1)
             .ok_or(ChainError::ArithmeticOverflow)?;
         let existing = self.vaults.get(&tx.sender);
-        let next_vault = if tx.version == vault::VERSION {
+        let next_vault = if let Some(t) = self.treasury.as_mut().filter(|t| t.address() == tx.sender) {
+            if !t.authorize(tx)? {
+                self.nonces.insert(tx.sender.clone(), next_nonce);
+                return Ok(());
+            }
+            None
+        } else if tx.version == vault::VERSION {
             let (updated, transfers) = vault::apply(existing, tx, height)?;
             if !transfers {
                 self.vaults.insert(tx.sender.clone(), updated);
@@ -532,6 +552,8 @@ impl Ledger {
 #[derive(Serialize)]
 struct LedgerCommitment<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    treasury: &'a Option<treasury::Treasury>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     gas: &'a Option<fees::State>,
     domain: &'static str,
     chain_id: &'a str,
@@ -561,6 +583,12 @@ impl Blockchain {
         for validator in &config.validators {
             decode_public_key(validator)?;
         }
+        if let Some(treasury) = &config.fee_treasury {
+            if config.reward_accounts.is_empty() || !config.initial_allocations.contains_key(treasury)
+                || !config.gas.as_ref().is_some_and(|g| g.native_azt.is_some()) {
+                return Err(ChainError::InvalidFee);
+            }
+        }
         if !config.reward_accounts.is_empty() {
             if config.max_supply != Some(emission::SUPPLY_CAP) || config.initial_allocations.len() != 2
                 || !config.initial_allocations.values().all(|v| *v == emission::FOUNDER_ALLOCATION)
@@ -586,7 +614,16 @@ impl Blockchain {
         if config.max_supply.is_some_and(|cap| total > cap) {
             return Err(ChainError::SupplyExceeded);
         }
+        let treasury = match &config.treasury_devices {
+            Some(keys) => {
+                if config.allow_legacy_transactions { return Err(ChainError::InvalidVault); }
+                let address = config.fee_treasury.clone().ok_or(ChainError::InvalidVault)?;
+                Some(treasury::Treasury::new(address, keys.clone())?)
+            }
+            None => None,
+        };
         let mut ledger = Ledger {
+            treasury,
             gas: config.gas.as_ref().map(fees::State::new).transpose()?,
             balances: config.initial_allocations.clone(),
             nonces: BTreeMap::new(),
@@ -696,7 +733,8 @@ impl Blockchain {
             }
             match (&mut candidate.gas, &self.config.gas, &tx.fee) {
                 (Some(state), Some(config), Some(fee)) if tx.version != PROTOCOL_VERSION => {
-                    if config.native_azt.is_some() && fee.payer.as_ref().is_some_and(|p| candidate.vaults.contains_key(p)) {
+                    if config.native_azt.is_some() && fee.payer.as_ref().is_some_and(|p| candidate.vaults.contains_key(p)
+                        || candidate.treasury.as_ref().is_some_and(|t| t.address() == p)) {
                         return Err(ChainError::InvalidVault);
                     }
                     state.apply(config, tx, fee, &mut candidate.balances)?;

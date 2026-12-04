@@ -76,7 +76,23 @@ fn sign(algorithm: &str, key: &Path, input: &Path) -> Result<(), Box<dyn Error>>
     let private = hex::decode(fs::read_to_string(key)?.trim())?;
     let bad_length = |_| "longitud incorrecta de clave privada";
     let auth = tx.vault.as_mut().ok_or("falta vault")?;
+    let treasury_count = match &auth.action {
+        azteca_coin::vault::Action::TreasuryPay { epoch, signers } => {
+            eprintln!("Tesorería: pago, época {epoch}, dispositivos {signers:?}");
+            2
+        }
+        azteca_coin::vault::Action::TreasuryRotate { epoch, signers, slot, new_key } => {
+            use sha2::{Digest, Sha256};
+            eprintln!("Tesorería: relevo, época {epoch}, dispositivos {signers:?}, posición {slot}, SHA256 de clave hex {}",hex::encode(Sha256::digest(new_key.as_bytes())));
+            3
+        }
+        _ => 0,
+    };
     match algorithm {
+        "treasury" if auth.signatures.len() < treasury_count => {
+            let sk = ml_dsa_44::PrivateKey::try_from_bytes(private.try_into().map_err(bad_length)?)?;
+            auth.signatures.push(hex::encode(sk.try_sign(&payload, azteca_coin::treasury::CONTEXT)?));
+        }
         "ed25519" if tx.signature.is_empty() => {
             let sk = SigningKey::from_bytes(&private.try_into().map_err(bad_length)?);
             tx.signature = hex::encode(sk.sign(&payload).to_bytes());

@@ -123,7 +123,7 @@ def run(args):
             print(f"  {address}   {azt(n)} AZT")
         mostrar_pares(price, args.mercado_ensayo)
         if len(items) >= 5:
-            print("Descuento por lote aplicado: 50 %")
+            print("Descuento por lote aplicado: 30 %")
         print(f"Importe: {azt(principal)} AZT\nComisión: {azt(fee)} AZT\nTotal: {azt(principal + fee)} AZT")
         if args.solo_consulta:
             return

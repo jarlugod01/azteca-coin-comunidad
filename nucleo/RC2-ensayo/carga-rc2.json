@@ -1,0 +1,22 @@
+{
+  "result": "PASS",
+  "chain_id": "azt-linux-prueba-a1bc7a8029",
+  "genesis_sha256": "583836ba78bcf3653082e5d173e1296bbb02968219a72cacbd59eba1f946d2a8",
+  "validators": 4,
+  "hosts": 1,
+  "senders": 100,
+  "workers": 8,
+  "batches": 100,
+  "payments": 500,
+  "funding_height": 4,
+  "start_height": 6,
+  "last_payment_height": 10,
+  "verified_height": 11,
+  "admitted_seconds": 10.913,
+  "including_settlement_seconds": 15.602,
+  "funding_fee_units": 700000000,
+  "batch_fees_units": 350000000,
+  "treasury_units": 525000000,
+  "validator_units": 525000000,
+  "app_hash": "bbec38765029fe3c531157f0ef20d3cfe1bab5b19a2259e8638c40ba0d1752b2"
+}
