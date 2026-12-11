@@ -190,15 +190,12 @@ impl AztecaApp {
         } else {
             max_bytes
         };
-        for tx in &self.admission {
-            let Ok(encoded) = serde_json::to_vec(tx) else {
-                break;
-            };
-            if used.saturating_add(encoded.len()) > byte_limit {
+        for raw in &self.admission_raw {
+            if used.saturating_add(raw.len()) > byte_limit {
                 break;
             }
-            used += encoded.len();
-            txs.push(encoded);
+            used += raw.len();
+            txs.push(raw.clone());
         }
         txs
     }

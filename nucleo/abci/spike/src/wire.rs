@@ -566,6 +566,32 @@ mod tests {
     }
 
     #[test]
+    fn reap_txs_preserves_original_transaction_bytes() {
+        let (mut app, owner, recipient) = test_app();
+        let tx = Transaction::sign_for_chain(
+            "wire-error-test",
+            &owner,
+            &recipient.verifying_key(),
+            1,
+            0,
+        )
+        .unwrap();
+        let canonical = serde_json::to_vec(&tx).unwrap();
+        let mut raw = Vec::with_capacity(canonical.len() + 1);
+        raw.push(b' ');
+        raw.extend_from_slice(&canonical);
+
+        app.check_tx_with_raw(&tx, &raw).unwrap();
+
+        let mut reap_txs = Vec::new();
+        push_bytes(&mut reap_txs, 1, &raw);
+        let expected = wrap_response(23, &reap_txs);
+        let response = dispatch(&mut app, Request::ReapTxs(4_096), Path::new("unused"));
+
+        assert_eq!(response, expected);
+    }
+
+    #[test]
     fn decodes_v040_oneof_request_and_repeated_transactions() {
         let mut check = Vec::new();
         push_bytes(&mut check, 1, b"{\"x\":1}");
