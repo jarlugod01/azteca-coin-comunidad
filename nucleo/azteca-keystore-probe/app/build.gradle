@@ -1,0 +1,21 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.aztecacoin.keystoreprobe'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'com.aztecacoin.keystoreprobe'
+        minSdk 31
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-lab'
+    }
+}
+
+dependencies {
+    implementation 'androidx.biometric:biometric:1.1.0'
+}

@@ -26,3 +26,10 @@ Actualización del 4 de diciembre de 2026:
 - Los nodos de ensayo cobran comisiones en AZT. La cartera muestra destinos, importe, comisión y total antes de firmar. Los lotes con cinco o más destinos distintos reciben un descuento del 30 % sobre la suma de comisiones individuales. Con referencia en pesos, la tarifa es del 0.01 % por destino, con mínimo de 0.10 MXN y máximo de 5 MXN antes del descuento. La tesorería recibe el 50 % del gas cobrado y los firmantes del bloque comparten el otro 50 % según su poder de voto. Cuatro validadores comprobaron los saldos en modo de arranque y con una referencia fija de laboratorio.
 - El diseño monetario contempla un máximo de 101 millones de AZT, con un millón para el fundador y un millón para tesorería en el génesis previsto. El candidato de ensayo [abona recompensas](nucleo/azteca-coin/src/emission.rs) según los votos del bloque anterior. En [dos ensayos con caída y reinicio](nucleo/evidencia/) los cuatro nodos coincidieron en los saldos y el suministro. El [simulador](nucleo/azteca-coin/examples/simular_emision.rs) permite consultar el calendario por separado.
 - El [mercado local de ensayo](nucleo/mercado_ensayo.py) cruza ofertas de compra y venta con saldos ficticios. La cartera puede mostrar el último cruce AZT/MXN y una conversión indicativa a AZT/USDT cuando hay datos recientes. La liquidación en pesos reales y la referencia de precios de producción siguen pendientes.
+
+
+## Actualización del 11 de diciembre de 2026
+
+- El núcleo Rust incluye una ruta experimental de transacciones ML-DSA-44 para pagos, lotes y patrocinio de gas. Sigue siendo opcional; no está conectada a una cartera Android ni activada en un génesis de mainnet.
+- La revisión propone evaluar CometBFT 0.40.1 y llaves de consenso ML-DSA-65 en una testnet nueva. La compatibilidad del adaptador AZT sigue pendiente; esto no declara una versión para mainnet.
+- El [análisis ABCI/consenso](nucleo/ANALISIS-BRECHA-CONSENSO-ABCI.md) y el [diagnóstico Android del Redmi Note 14](nucleo/azteca-keystore-probe/RESULTADO-PRUEBA-REDMI-NOTE-14.md) registran los límites actuales. En ese teléfono no se generó ninguna llave ni firma.

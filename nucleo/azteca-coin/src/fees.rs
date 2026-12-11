@@ -1,5 +1,4 @@
-use crate::{decode_public_key, vault::Action, Amount, ChainError, Transaction};
-use ed25519_dalek::Signature;
+use crate::{validate_account_address, verify_fee_sponsor_signature, vault::Action, Amount, ChainError, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -117,7 +116,7 @@ impl State {
             return Err(ChainError::InvalidFee);
         }
         config.allocations.iter().try_fold(0u64, |sum, (address, amount)| {
-            decode_public_key(address)?;
+            validate_account_address(address)?;
             sum.checked_add(*amount).ok_or(ChainError::ArithmeticOverflow)
         })?;
         Ok(Self { balances: config.allocations.clone(), reserves: BTreeMap::new(), collected: 0, validator_gets_next_odd: false })
@@ -127,8 +126,8 @@ impl State {
         let action = tx.vault.as_ref().map(|v| &v.action);
         let reserve = if matches!(action, Some(Action::Request)) { config.charge } else { 0 };
         let charge = match (&config.native_azt, &config.transfer_rates, tx.version.as_str()) {
-            (Some(native), _, crate::CHAIN_ID_PROTOCOL_VERSION | crate::BATCH_VERSION) => native.charge(tx, config.charge)?,
-            (_, Some(rates), crate::CHAIN_ID_PROTOCOL_VERSION | crate::BATCH_VERSION) => rates.charge(tx)?,
+            (Some(native), _, version) if crate::supports_chain_bound_fees(version) => native.charge(tx, config.charge)?,
+            (_, Some(rates), version) if crate::supports_chain_bound_fees(version) => rates.charge(tx)?,
             _ => config.charge,
         };
         if fee.charge != charge || fee.reserve != reserve {
@@ -143,10 +142,8 @@ impl State {
             self.reserves.remove(&tx.sender);
         } else {
             let payer = fee.payer.as_ref().ok_or(ChainError::InvalidFee)?;
-            let key = decode_public_key(payer)?;
-            let sig = hex::decode(&fee.signature).map_err(|_| ChainError::InvalidSignature)?;
-            let sig = Signature::from_slice(&sig).map_err(|_| ChainError::InvalidSignature)?;
-            key.verify_strict(&sponsor_payload(tx)?, &sig).map_err(|_| ChainError::InvalidSignature)?;
+            validate_account_address(payer)?;
+            verify_fee_sponsor_signature(payer, &sponsor_payload(tx)?, &fee.signature)?;
             let total = fee.charge.checked_add(reserve).ok_or(ChainError::ArithmeticOverflow)?;
             let balance = balances.get_mut(payer).ok_or(ChainError::InvalidFee)?;
             *balance = balance.checked_sub(total).ok_or(ChainError::InvalidFee)?;

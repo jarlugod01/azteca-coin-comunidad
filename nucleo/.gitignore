@@ -8,3 +8,9 @@ observador-local/
 /carga-rc2.json
 /resultado-tesoreria.json
 /reparto-local.json
+
+**/build/
+**/.gradle/
+**/local.properties
+*.apk
+*.aab

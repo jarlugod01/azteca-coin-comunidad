@@ -2,6 +2,13 @@
 
 Este código permite ejecutar y verificar una red de laboratorio. [azteca-coin](azteca-coin/src/lib.rs) aplica las reglas de saldos, firmas, bóvedas, comisiones y lotes. El [adaptador ABCI](abci/spike/src/main.rs) usa esa biblioteca para validar propuestas, ejecutar bloques y guardar el estado. CometBFT conecta a los validadores y coordina el consenso. El ejecutable `azteca-coin` imprime información del prototipo; para correr un nodo se usa `azteca-abci-spike` junto con CometBFT.
 
+
+## Estado del código poscuántico (11 de diciembre de 2026)
+
+El núcleo Rust añade el formato experimental `azteca-0.3-ml-dsa-44` para transferencias, lotes y patrocinio de gas. La compatibilidad con una cartera Android y la activación obligatoria en génesis siguen pendientes. El prototipo ABCI conserva un códec protobuf manual declarado para CometBFT 0.40.0; aún no se ha validado contra CometBFT 0.40.1. La reproducción histórica de RC2 indicada abajo usa 0.39.0, por lo que no demuestra compatibilidad del código actual con 0.40.1.
+
+CometBFT 0.40.1 queda como candidato para una testnet nueva junto con llaves de validador ML-DSA-65. La versión se declara incompatible en estado y no está seleccionada para mainnet. Revisa el [análisis de brecha ABCI/consenso](ANALISIS-BRECHA-CONSENSO-ABCI.md) y el [diagnóstico Android](azteca-keystore-probe/RESULTADO-PRUEBA-REDMI-NOTE-14.md).
+
 ## Compilar y probar
 
 Desde esta carpeta, en Linux, con Cargo y Rust instalados:

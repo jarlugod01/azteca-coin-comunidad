@@ -1,4 +1,4 @@
-use crate::{decode_public_key, Amount, ChainError, Transaction};
+use crate::{validate_account_address, Amount, ChainError, Transaction};
 use fips204::{
     ml_dsa_44,
     traits::{SerDes, Verifier},
@@ -72,6 +72,12 @@ pub struct Vault {
     pub(crate) control_nonce: u64,
 }
 
+impl Vault {
+    pub(crate) fn spending_key(&self) -> &str {
+        &self.policy.spending_key
+    }
+}
+
 fn parse_key<const N: usize>(encoded: &str) -> Result<[u8; N], ChainError> {
     if encoded.len() != 2 * N || encoded.bytes().any(|c| c.is_ascii_uppercase()) {
         return Err(ChainError::InvalidVault);
@@ -82,7 +88,7 @@ fn parse_key<const N: usize>(encoded: &str) -> Result<[u8; N], ChainError> {
 
 impl Policy {
     fn validate(&self) -> Result<(), ChainError> {
-        decode_public_key(&self.spending_key)?;
+        validate_account_address(&self.spending_key)?;
         let roles = [
             &self.operator,
             &self.approver,
@@ -107,7 +113,7 @@ impl Policy {
                 .map_err(|_| ChainError::InvalidVault)?;
         }
         for address in &self.beneficiaries {
-            decode_public_key(address)?;
+            validate_account_address(address)?;
         }
         Ok(())
     }
@@ -211,7 +217,7 @@ pub(crate) fn apply(
             {
                 return Err(ChainError::InvalidVault);
             }
-            decode_public_key(&tx.recipient)?;
+            validate_account_address(&tx.recipient)?;
             let ready_at = height
                 .checked_add(vault.policy.delay_blocks)
                 .ok_or(ChainError::ArithmeticOverflow)?;

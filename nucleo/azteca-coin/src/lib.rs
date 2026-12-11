@@ -4,6 +4,7 @@
 //! It is NOT yet a distributed BFT consensus implementation or production network.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use fips204::{ml_dsa_44, traits::{SerDes as MlDsaSerDes, Verifier as MlDsaVerifier}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,11 @@ pub mod treasury;
 pub const DECIMALS: u8 = 8;
 pub const PROTOCOL_VERSION: &str = "azteca-0.1";
 pub const CHAIN_ID_PROTOCOL_VERSION: &str = "azteca-0.2";
+pub const ML_DSA_44_TRANSACTION_VERSION: &str = "azteca-0.3-ml-dsa-44";
+pub const ML_DSA_44_ADDRESS_PREFIX: &str = "ml-dsa-44:";
+
+const ML_DSA_44_PUBLIC_KEY_BYTES: usize = 1312;
+const ML_DSA_44_SIGNATURE_BYTES: usize = 2420;
 
 fn decode_public_key(value: &str) -> Result<VerifyingKey, ChainError> {
     if value.len() != 64
@@ -27,6 +33,68 @@ fn decode_public_key(value: &str) -> Result<VerifyingKey, ChainError> {
     let bytes = hex::decode(value).map_err(|_| ChainError::InvalidPublicKey)?;
     let key_bytes: [u8; 32] = bytes.try_into().map_err(|_| ChainError::InvalidPublicKey)?;
     VerifyingKey::from_bytes(&key_bytes).map_err(|_| ChainError::InvalidPublicKey)
+}
+
+fn decode_ml_dsa_44_address(value: &str) -> Result<ml_dsa_44::PublicKey, ChainError> {
+    let encoded = value.strip_prefix(ML_DSA_44_ADDRESS_PREFIX)
+        .ok_or(ChainError::InvalidPublicKey)?;
+    if encoded.len() != ML_DSA_44_PUBLIC_KEY_BYTES * 2
+        || !encoded.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ChainError::InvalidPublicKey);
+    }
+    let bytes = hex::decode(encoded).map_err(|_| ChainError::InvalidPublicKey)?;
+    let bytes: [u8; ML_DSA_44_PUBLIC_KEY_BYTES] = bytes.try_into()
+        .map_err(|_| ChainError::InvalidPublicKey)?;
+    ml_dsa_44::PublicKey::try_from_bytes(bytes).map_err(|_| ChainError::InvalidPublicKey)
+}
+
+/// Builds the canonical AZT address for a raw ML-DSA-44 public key in lowercase hex.
+pub fn ml_dsa_44_address_from_public_key_hex(public_key: &str) -> Result<String, ChainError> {
+    let address = format!("{ML_DSA_44_ADDRESS_PREFIX}{public_key}");
+    decode_ml_dsa_44_address(&address)?;
+    Ok(address)
+}
+
+pub(crate) fn account_address_uses_ml_dsa_44(address: &str) -> bool {
+    address.starts_with(ML_DSA_44_ADDRESS_PREFIX)
+}
+
+pub(crate) fn validate_account_address(address: &str) -> Result<(), ChainError> {
+    if account_address_uses_ml_dsa_44(address) {
+        decode_ml_dsa_44_address(address).map(|_| ())
+    } else {
+        decode_public_key(address).map(|_| ())
+    }
+}
+
+pub(crate) fn verify_account_signature(address: &str, message: &[u8], encoded_signature: &str) -> Result<(), ChainError> {
+    let signature = hex::decode(encoded_signature).map_err(|_| ChainError::InvalidSignature)?;
+    if account_address_uses_ml_dsa_44(address) {
+        let key = decode_ml_dsa_44_address(address)?;
+        let signature: [u8; ML_DSA_44_SIGNATURE_BYTES] = signature.try_into()
+            .map_err(|_| ChainError::InvalidSignature)?;
+        if key.verify(message, &signature, &[]) {
+            Ok(())
+        } else {
+            Err(ChainError::InvalidSignature)
+        }
+    } else {
+        let key = decode_public_key(address)?;
+        let signature = Signature::from_slice(&signature).map_err(|_| ChainError::InvalidSignature)?;
+        key.verify(message, &signature).map_err(|_| ChainError::InvalidSignature)
+    }
+}
+
+pub(crate) fn verify_fee_sponsor_signature(address: &str, message: &[u8], encoded_signature: &str) -> Result<(), ChainError> {
+    if account_address_uses_ml_dsa_44(address) {
+        verify_account_signature(address, message, encoded_signature)
+    } else {
+        let key = decode_public_key(address)?;
+        let signature = hex::decode(encoded_signature).map_err(|_| ChainError::InvalidSignature)?;
+        let signature = Signature::from_slice(&signature).map_err(|_| ChainError::InvalidSignature)?;
+        key.verify_strict(message, &signature).map_err(|_| ChainError::InvalidSignature)
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -45,6 +113,8 @@ pub enum ChainError {
     WrongChainId,
     #[error("legacy transactions are disabled on this chain")]
     LegacyTransactionDisabled,
+    #[error("this chain requires ML-DSA-44 transaction keys")]
+    PostQuantumTransactionsRequired,
     #[error("validator is not authorized")]
     UnauthorizedValidator,
     #[error("block index is not the expected next index")]
@@ -84,6 +154,10 @@ pub enum ChainError {
 pub mod vault;
 pub mod fees;
 pub const BATCH_VERSION: &str = "azt-batch-1";
+
+pub fn supports_chain_bound_fees(version: &str) -> bool {
+    matches!(version, CHAIN_ID_PROTOCOL_VERSION | BATCH_VERSION | ML_DSA_44_TRANSACTION_VERSION)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Payment {
@@ -133,7 +207,7 @@ impl Transaction {
         let mut grouped = BTreeMap::new();
         for (recipient, amount) in std::iter::once((self.recipient.as_str(), self.amount))
             .chain(self.additional_payments.iter().map(|p| (p.recipient.as_str(), p.amount))) {
-            decode_public_key(recipient)?;
+            validate_account_address(recipient)?;
             if recipient == self.sender { return Err(ChainError::SelfTransfer); }
             if amount == 0 { return Err(ChainError::ZeroAmount); }
             let entry = grouped.entry(recipient).or_insert(0u64);
@@ -160,6 +234,22 @@ impl Transaction {
             return serde_json::to_vec(&(BATCH_VERSION, &self.chain_id, &self.sender,
                 &self.recipient, self.amount, self.nonce, &self.additional_payments))
                 .map_err(|_| ChainError::Serialization);
+        }
+        if self.version == ML_DSA_44_TRANSACTION_VERSION {
+            if self.chain_id.is_empty() || !account_address_uses_ml_dsa_44(&self.sender) || self.vault.is_some() {
+                return Err(ChainError::UnsupportedTransactionVersion);
+            }
+            validate_account_address(&self.recipient)?;
+            return serde_json::to_vec(&(
+                "azt-transaction-ml-dsa-44-v1",
+                &self.version,
+                &self.chain_id,
+                &self.sender,
+                &self.recipient,
+                self.amount,
+                self.nonce,
+                &self.additional_payments,
+            )).map_err(|_| ChainError::Serialization);
         }
         if self.version == vault::VERSION && !self.chain_id.is_empty() {
             let auth = self.vault.as_ref().ok_or(ChainError::InvalidVault)?;
@@ -252,16 +342,80 @@ impl Transaction {
         Ok(tx)
     }
 
+    /// Creates an unsigned ML-DSA-44 transfer. A hardware or external signer signs
+    /// `signing_payload()`; the private key never needs to enter the AZT core.
+    pub fn unsigned_ml_dsa_44_for_chain(
+        chain_id: impl Into<String>,
+        sender: impl Into<String>,
+        recipient: impl Into<String>,
+        amount: Amount,
+        nonce: u64,
+    ) -> Result<Self, ChainError> {
+        let chain_id = chain_id.into();
+        let sender = sender.into();
+        let recipient = recipient.into();
+        if chain_id.trim().is_empty() {
+            return Err(ChainError::WrongChainId);
+        }
+        if !account_address_uses_ml_dsa_44(&sender) {
+            return Err(ChainError::InvalidPublicKey);
+        }
+        validate_account_address(&sender)?;
+        validate_account_address(&recipient)?;
+        let tx = Self {
+            version: ML_DSA_44_TRANSACTION_VERSION.to_string(),
+            chain_id,
+            sender,
+            recipient,
+            amount,
+            nonce,
+            signature: String::new(),
+            vault: None,
+            fee: None,
+            additional_payments: Vec::new(),
+        };
+        tx.payload_bytes()?;
+        Ok(tx)
+    }
+
+    /// Creates an unsigned ML-DSA-44 multi-recipient transfer for a hardware signer.
+    pub fn unsigned_ml_dsa_44_batch_for_chain(
+        chain_id: impl Into<String>,
+        sender: impl Into<String>,
+        payments: Vec<Payment>,
+        nonce: u64,
+    ) -> Result<Self, ChainError> {
+        if payments.len() < 2 {
+            return Err(ChainError::UnsupportedTransactionVersion);
+        }
+        let mut payments = payments.into_iter();
+        let first = payments.next().ok_or(ChainError::UnsupportedTransactionVersion)?;
+        let mut tx = Self::unsigned_ml_dsa_44_for_chain(
+            chain_id, sender, first.recipient, first.amount, nonce,
+        )?;
+        tx.additional_payments = payments.collect();
+        tx.payments_by_recipient()?;
+        tx.payload_bytes()?;
+        Ok(tx)
+    }
+
     pub fn verify_signature(&self) -> Result<(), ChainError> {
         self.verify_with_key(&self.sender)
     }
 
     fn verify_with_key(&self, address: &str) -> Result<(), ChainError> {
-        let key = decode_public_key(address)?;
-        let sig_bytes = hex::decode(&self.signature).map_err(|_| ChainError::InvalidSignature)?;
-        let sig = Signature::from_slice(&sig_bytes).map_err(|_| ChainError::InvalidSignature)?;
-        key.verify(&self.payload_bytes()?, &sig)
-            .map_err(|_| ChainError::InvalidSignature)
+        let message = self.payload_bytes()?;
+        match self.version.as_str() {
+            ML_DSA_44_TRANSACTION_VERSION => {
+                if !account_address_uses_ml_dsa_44(address) { return Err(ChainError::InvalidPublicKey); }
+                verify_account_signature(address, &message, &self.signature)
+            }
+            vault::VERSION => verify_account_signature(address, &message, &self.signature),
+            _ => {
+                if account_address_uses_ml_dsa_44(address) { return Err(ChainError::InvalidPublicKey); }
+                verify_account_signature(address, &message, &self.signature)
+            }
+        }
     }
 }
 
@@ -345,6 +499,10 @@ pub struct ChainConfig {
     pub chain_id: String,
     #[serde(default = "legacy_enabled")]
     pub allow_legacy_transactions: bool,
+    /// Requires ML-DSA-44 for user-account transaction signatures and genesis accounts.
+    /// This does not change the consensus engine's validator signature algorithm.
+    #[serde(default)]
+    pub require_post_quantum_transactions: bool,
     /// Authorized validator public keys, hex encoded.
     pub validators: BTreeSet<String>,
     /// None means no protocol-level cap has been selected yet.
@@ -368,6 +526,7 @@ impl ChainConfig {
         Self {
             chain_id: String::new(),
             allow_legacy_transactions: true,
+            require_post_quantum_transactions: false,
             gas: None,
             treasury_devices: None,
             fee_treasury: None,
@@ -390,6 +549,7 @@ impl ChainConfig {
         Self {
             chain_id: chain_id.into(),
             allow_legacy_transactions: false,
+            require_post_quantum_transactions: false,
             gas: None,
             treasury_devices: None,
             fee_treasury: None,
@@ -400,6 +560,18 @@ impl ChainConfig {
             initial_allocations,
             genesis_timestamp,
         }
+    }
+
+    pub fn for_post_quantum_chain(
+        chain_id: impl Into<String>,
+        validators: BTreeSet<String>,
+        max_supply: Option<Amount>,
+        initial_allocations: BTreeMap<String, Amount>,
+        genesis_timestamp: u64,
+    ) -> Self {
+        let mut config = Self::for_chain(chain_id, validators, max_supply, initial_allocations, genesis_timestamp);
+        config.require_post_quantum_transactions = true;
+        config
     }
 }
 
@@ -458,6 +630,7 @@ impl Ledger {
         tx: &Transaction,
         chain_id: &str,
         allow_legacy: bool,
+        require_post_quantum_transactions: bool,
         height: u64,
     ) -> Result<(), ChainError> {
         match tx.version.as_str() {
@@ -467,12 +640,37 @@ impl Ledger {
             CHAIN_ID_PROTOCOL_VERSION => return Err(ChainError::WrongChainId),
             BATCH_VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
             BATCH_VERSION => return Err(ChainError::WrongChainId),
+            ML_DSA_44_TRANSACTION_VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
+            ML_DSA_44_TRANSACTION_VERSION => return Err(ChainError::WrongChainId),
             vault::VERSION if tx.chain_id == chain_id && !chain_id.is_empty() => {}
             vault::VERSION => return Err(ChainError::WrongChainId),
             _ => return Err(ChainError::UnsupportedTransactionVersion),
         }
-        decode_public_key(&tx.sender)?;
-        decode_public_key(&tx.recipient)?;
+        validate_account_address(&tx.sender)?;
+        validate_account_address(&tx.recipient)?;
+        if require_post_quantum_transactions {
+            let is_treasury_operation = tx.version == vault::VERSION
+                && self.treasury.as_ref().is_some_and(|treasury| treasury.address() == tx.sender)
+                && tx.vault.as_ref().is_some_and(|auth| matches!(
+                    &auth.action,
+                    vault::Action::TreasuryPay { .. } | vault::Action::TreasuryRotate { .. }
+                ));
+            let vault_signing_key_is_pq = tx.version == vault::VERSION && tx.vault.as_ref().is_some_and(|auth| {
+                match &auth.action {
+                    vault::Action::Open { policy } => {
+                        account_address_uses_ml_dsa_44(&tx.sender)
+                            && account_address_uses_ml_dsa_44(&policy.spending_key)
+                    }
+                    vault::Action::Replace { policy } => account_address_uses_ml_dsa_44(&policy.spending_key),
+                    _ => self.vaults.get(&tx.sender).is_some_and(|vault| {
+                        account_address_uses_ml_dsa_44(vault.spending_key())
+                    }),
+                }
+            });
+            if tx.version != ML_DSA_44_TRANSACTION_VERSION && !is_treasury_operation && !vault_signing_key_is_pq {
+                return Err(ChainError::PostQuantumTransactionsRequired);
+            }
+        }
         let control = tx.version == vault::VERSION
             && tx
                 .vault
@@ -509,7 +707,9 @@ impl Ledger {
             tx.verify_signature()?;
             None
         };
-        if tx.version == BATCH_VERSION {
+        if tx.version == BATCH_VERSION
+            || (tx.version == ML_DSA_44_TRANSACTION_VERSION && !tx.additional_payments.is_empty())
+        {
             let payments = tx.payments_by_recipient()?;
             let total = payments.values().try_fold(0u64, |sum, &n|
                 sum.checked_add(n).ok_or(ChainError::ArithmeticOverflow))?;
@@ -577,6 +777,9 @@ impl Blockchain {
         if !config.allow_legacy_transactions && config.chain_id.trim().is_empty() {
             return Err(ChainError::InvalidChainId);
         }
+        if config.require_post_quantum_transactions && config.allow_legacy_transactions {
+            return Err(ChainError::PostQuantumTransactionsRequired);
+        }
         if config.validators.is_empty() {
             return Err(ChainError::NoValidators);
         }
@@ -588,6 +791,14 @@ impl Blockchain {
                 || !config.gas.as_ref().is_some_and(|g| g.native_azt.is_some()) {
                 return Err(ChainError::InvalidFee);
             }
+            if config.require_post_quantum_transactions && !account_address_uses_ml_dsa_44(treasury) {
+                return Err(ChainError::PostQuantumTransactionsRequired);
+            }
+        }
+        if config.require_post_quantum_transactions && config.gas.as_ref().is_some_and(|gas| {
+            gas.allocations.keys().any(|address| !account_address_uses_ml_dsa_44(address))
+        }) {
+            return Err(ChainError::PostQuantumTransactionsRequired);
         }
         if !config.reward_accounts.is_empty() {
             if config.max_supply != Some(emission::SUPPLY_CAP) || config.initial_allocations.len() != 2
@@ -598,7 +809,11 @@ impl Blockchain {
             for validator in &config.validators {
                 let bytes = decode_public_key(validator)?.to_bytes();
                 let id = hex::encode_upper(&Sha256::digest(bytes)[..20]);
-                decode_public_key(config.reward_accounts.get(&id).ok_or(ChainError::InvalidReward)?)?;
+                let account = config.reward_accounts.get(&id).ok_or(ChainError::InvalidReward)?;
+                validate_account_address(account)?;
+                if config.require_post_quantum_transactions && !account_address_uses_ml_dsa_44(account) {
+                    return Err(ChainError::PostQuantumTransactionsRequired);
+                }
             }
         }
         if config.genesis_timestamp == 0 {
@@ -632,7 +847,10 @@ impl Blockchain {
         };
         // Reject malformed allocation addresses before the chain is created.
         for address in ledger.balances.keys() {
-            decode_public_key(address)?;
+            validate_account_address(address)?;
+            if config.require_post_quantum_transactions && !account_address_uses_ml_dsa_44(address) {
+                return Err(ChainError::PostQuantumTransactionsRequired);
+            }
         }
         let genesis = Block {
             index: 0,
@@ -714,10 +932,13 @@ impl Blockchain {
             .is_some_and(|h| height >= h);
         let mut released = BTreeSet::new();
         for tx in transactions {
-            if tx.version == BATCH_VERSION && !self.config.gas.as_ref().is_some_and(|g| g.native_azt.is_some() || g.transfer_rates.is_some()) {
+            let is_pq_batch = tx.version == ML_DSA_44_TRANSACTION_VERSION && !tx.additional_payments.is_empty();
+            if (tx.version == BATCH_VERSION || is_pq_batch)
+                && !self.config.gas.as_ref().is_some_and(|g| g.native_azt.is_some() || g.transfer_rates.is_some()) {
                 return Err(ChainError::InvalidFee);
             }
-            if tx.version != BATCH_VERSION && !tx.additional_payments.is_empty() {
+            if tx.version != BATCH_VERSION && tx.version != ML_DSA_44_TRANSACTION_VERSION
+                && !tx.additional_payments.is_empty() {
                 return Err(ChainError::UnsupportedTransactionVersion);
             }
             if priority {
@@ -733,6 +954,10 @@ impl Blockchain {
             }
             match (&mut candidate.gas, &self.config.gas, &tx.fee) {
                 (Some(state), Some(config), Some(fee)) if tx.version != PROTOCOL_VERSION => {
+                    if self.config.require_post_quantum_transactions
+                        && fee.payer.as_ref().is_some_and(|payer| !account_address_uses_ml_dsa_44(payer)) {
+                        return Err(ChainError::PostQuantumTransactionsRequired);
+                    }
                     if config.native_azt.is_some() && fee.payer.as_ref().is_some_and(|p| candidate.vaults.contains_key(p)
                         || candidate.treasury.as_ref().is_some_and(|t| t.address() == p)) {
                         return Err(ChainError::InvalidVault);
@@ -746,6 +971,7 @@ impl Blockchain {
                 tx,
                 &self.config.chain_id,
                 self.config.allow_legacy_transactions,
+                self.config.require_post_quantum_transactions,
                 height,
             )?;
         }

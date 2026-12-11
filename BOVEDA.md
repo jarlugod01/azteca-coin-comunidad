@@ -8,7 +8,9 @@ La [política de tesorería](nucleo/azteca-coin/src/treasury.rs) es independient
 
 Cada relevo requiere dos firmas vigentes y una prueba firmada por la clave entrante. Se incrementa la generación de la política y se registra la huella de la clave retirada para impedir su reutilización. Las órdenes anteriores caducan. La tesorería usa un pagador externo para el gas de bóveda. El código rechaza los pagos ordinarios y los lotes que intentan saltarse la política.
 
-El [ensayo posterior a RC2](nucleo/resultado-tesoreria-2-de-3.json) confirmó las tres parejas, dos relevos y un pago después del reinicio. Se rechazaron 17 casos inválidos. Las tres identidades se simularon en una sola máquina. Faltan las pruebas con tres dispositivos independientes y una auditoría externa. El consenso y el patrocinio del gas siguen utilizando Ed25519.
+El [ensayo posterior a RC2](nucleo/resultado-tesoreria-2-de-3.json) confirmó las tres parejas, dos relevos y un pago después del reinicio. Se rechazaron 17 casos inválidos. Las tres identidades se simularon en una sola máquina. Faltan las pruebas con tres dispositivos independientes y una auditoría externa.
+
+El núcleo Rust también incluye una ruta opcional de transacciones ML-DSA-44 para pagos, lotes y patrocinio del gas. No se ha conectado a una cartera Android ni activado en el génesis de mainnet. Las firmas de los validadores son una capa independiente: CometBFT 0.40 incorpora ML-DSA-65, pero su uso en Azteca sigue pendiente de pruebas de interoperabilidad en una testnet nueva. Consulta el [análisis ABCI/consenso](nucleo/ANALISIS-BRECHA-CONSENSO-ABCI.md).
 
 ## Cómo funciona el veto
 

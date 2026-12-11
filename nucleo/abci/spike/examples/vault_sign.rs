@@ -26,6 +26,11 @@ fn keygen(algorithm: &str, output: &Path) -> Result<(), Box<dyn Error>> {
             let (pk, sk) = ml_dsa_44::KG::try_keygen()?;
             (hex::encode(pk.into_bytes()), hex::encode(sk.into_bytes()))
         }
+        "mldsa44" => {
+            let (pk, sk) = ml_dsa_44::KG::try_keygen()?;
+            let public_hex = hex::encode(pk.into_bytes());
+            (azteca_coin::ml_dsa_44_address_from_public_key_hex(&public_hex)?, hex::encode(sk.into_bytes()))
+        }
         "slh-dsa" => {
             let (pk, sk) = slh_dsa_sha2_128s::try_keygen()?;
             (hex::encode(pk.into_bytes()), hex::encode(sk.into_bytes()))
@@ -50,6 +55,28 @@ fn sign(algorithm: &str, key: &Path, input: &Path) -> Result<(), Box<dyn Error>>
     if let Some(fee) = &tx.fee {
         eprintln!("Red {} | destino {} | importe: {} unidades AZT | gas: {} | reserva: {} | pagador: {}",
             tx.chain_id, tx.recipient, tx.amount, fee.charge, fee.reserve, fee.payer.as_deref().unwrap_or("reserva del retiro"));
+    }
+    if matches!(algorithm, "mldsa44" | "gas-mldsa44") {
+        let private = hex::decode(fs::read_to_string(key)?.trim())?;
+        let sk = ml_dsa_44::PrivateKey::try_from_bytes(private.try_into().map_err(|_| "longitud de clave ML-DSA-44 incorrecta")?)?;
+        let public_hex = hex::encode(sk.get_public_key().into_bytes());
+        let address = azteca_coin::ml_dsa_44_address_from_public_key_hex(&public_hex)?;
+        if algorithm == "gas-mldsa44" {
+            let payload = azteca_coin::fees::sponsor_payload(&tx)?;
+            let fee = tx.fee.as_mut().ok_or("falta comisión")?;
+            if fee.payer.as_ref() != Some(&address) || !fee.signature.is_empty() {
+                return Err("pagador ML-DSA-44 incorrecto o autorización duplicada".into());
+            }
+            fee.signature = hex::encode(sk.try_sign(&payload, &[])?);
+        } else {
+            if tx.version != azteca_coin::ML_DSA_44_TRANSACTION_VERSION
+                || tx.sender != address || !tx.signature.is_empty() {
+                return Err("se esperaba una transacción ML-DSA-44 sin firmar del titular".into());
+            }
+            tx.signature = hex::encode(sk.try_sign(&tx.signing_payload()?, &[])?);
+        }
+        print!("{}", serde_json::to_string(&tx)?);
+        return Ok(());
     }
     if algorithm == "gas" || (algorithm == "ed25519" && matches!(tx.version.as_str(), azteca_coin::CHAIN_ID_PROTOCOL_VERSION | azteca_coin::BATCH_VERSION)) {
         let secret = hex::decode(fs::read_to_string(key)?.trim())?;
@@ -125,7 +152,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match args.as_slice() {
         [cmd, base, price, input] if cmd == "quote-azt" => {
             let tx: Transaction = serde_json::from_slice(&fs::read(input)?)?;
-            if !matches!(tx.version.as_str(), azteca_coin::CHAIN_ID_PROTOCOL_VERSION | azteca_coin::BATCH_VERSION) {
+            if !azteca_coin::supports_chain_bound_fees(&tx.version) {
                 return Err("Se requiere una transferencia directa".into());
             }
             let rates = azteca_coin::fees::NativeFees {
@@ -138,6 +165,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         [cmd, algorithm, key, input] if cmd == "sign" => {
             sign(algorithm, Path::new(key), Path::new(input))
         }
-        _ => Err("Uso de laboratorio: vault_sign keygen <algoritmo> <archivo-clave> | vault_sign sign <algoritmo> <archivo-clave> <orden.json>".into()),
+        _ => Err("Uso de laboratorio solamente: vault_sign keygen <ed25519|ml-dsa|mldsa44|slh-dsa> <archivo-clave> | vault_sign sign <ed25519|gas|mldsa44|gas-mldsa44|treasury|ml-dsa|slh-dsa> <archivo-clave> <orden.json>".into()),
     }
 }
