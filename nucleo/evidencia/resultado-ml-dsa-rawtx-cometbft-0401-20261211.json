@@ -1,0 +1,44 @@
+{
+  "test_only": true,
+  "chain_id": "azt-linux-prueba-088a9277ce",
+  "comet_version": "0.40.1",
+  "transaction_version": "azteca-0.3-ml-dsa-44",
+  "tx_hash": "8EEBD8BDB31B3EAB180DCB8EF2067C442A01E54FF2BC5891B21C84DF7F4104A3",
+  "included_height": 42,
+  "index_in_block": 0,
+  "application_result_code": 0,
+  "block_bytes_equal_submitted": true,
+  "genesis_sha256": "da135a2b585f46b8385324cfd1f672528788b1ed5b579ec033a1fd6f391ba103",
+  "balances": [
+    {
+      "rpc_port": 38657,
+      "sender_units": 90000000,
+      "sender_nonce": 1,
+      "recipient_units": 10000000,
+      "recipient_nonce": 0
+    },
+    {
+      "rpc_port": 38660,
+      "sender_units": 90000000,
+      "sender_nonce": 1,
+      "recipient_units": 10000000,
+      "recipient_nonce": 0
+    },
+    {
+      "rpc_port": 38663,
+      "sender_units": 90000000,
+      "sender_nonce": 1,
+      "recipient_units": 10000000,
+      "recipient_nonce": 0
+    },
+    {
+      "rpc_port": 38666,
+      "sender_units": 90000000,
+      "sender_nonce": 1,
+      "recipient_units": 10000000,
+      "recipient_nonce": 0
+    }
+  ],
+  "verified_unix": 1797003723,
+  "cold_restart_recovery": true
+}
