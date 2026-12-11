@@ -119,6 +119,7 @@ pub struct AztecaApp {
     app_hash: String,
     pending: Option<PendingCommit>,
     admission: Vec<Transaction>,
+    admission_raw: Vec<Vec<u8>>,
     admission_bytes: usize,
     admission_limits: AdmissionLimits,
 }
@@ -146,6 +147,7 @@ impl AztecaApp {
             app_hash,
             pending: None,
             admission: Vec::new(),
+            admission_raw: Vec::new(),
             admission_bytes: 0,
             admission_limits,
         })
@@ -220,25 +222,30 @@ impl AztecaApp {
     /// ABCI CheckTx-style validation against committed state. Mempool overlays belong to admission,
     /// not deterministic block execution.
     pub fn check_tx(&mut self, tx: &Transaction) -> Result<(), AppError> {
+        let raw = serde_json::to_vec(tx)?;
+        self.check_tx_with_raw(tx, &raw)
+    }
+
+    /// Preserves the submitted transaction bytes for CometBFT proposal construction.
+    pub fn check_tx_with_raw(&mut self, tx: &Transaction, raw: &[u8]) -> Result<(), AppError> {
         if self.admission.contains(tx) {
             return Ok(());
         }
-        let encoded_size = serde_json::to_vec(tx)?.len();
+        let encoded_size = raw.len();
         if encoded_size <= self.admission_limits.transaction_bytes && self.executable_veto(tx) {
             // Verify the veto before replacing any previously accepted transaction.
             let mut selected = vec![tx.clone()];
+            let mut selected_raw = vec![raw.to_vec()];
             let mut bytes = encoded_size;
-            for queued in &self.admission {
-                selected.push(queued.clone());
-                if self
-                    .chain
-                    .execute_at_height(&selected, self.height.saturating_add(1))
-                    .is_err()
-                {
-                    selected.pop();
-                } else {
-                    bytes += serde_json::to_vec(queued)?.len();
+            for (queued, queued_raw) in self.admission.iter().zip(&self.admission_raw) {
+                let mut trial = selected.clone();
+                trial.push(queued.clone());
+                if self.chain.execute_at_height(&trial, self.height.saturating_add(1)).is_err() {
+                    continue;
                 }
+                bytes = bytes.checked_add(queued_raw.len()).ok_or(AppError::AdmissionLimit)?;
+                selected = trial;
+                selected_raw.push(queued_raw.clone());
             }
             if selected.len() > self.admission_limits.transactions
                 || bytes > self.admission_limits.bytes
@@ -246,6 +253,7 @@ impl AztecaApp {
                 return Err(AppError::AdmissionLimit);
             }
             self.admission = selected;
+            self.admission_raw = selected_raw;
             self.admission_bytes = bytes;
             return Ok(());
         }
@@ -263,6 +271,7 @@ impl AztecaApp {
         self.chain
             .execute_at_height(&trial, self.height.saturating_add(1))?;
         self.admission = trial;
+        self.admission_raw.push(raw.to_vec());
         self.admission_bytes += encoded_size;
         Ok(())
     }
@@ -306,6 +315,42 @@ impl AztecaApp {
             }
             used += encoded.len();
             selected.push(tx.clone());
+        }
+        selected
+    }
+
+    /// Selects transactions while returning their original wire bytes unchanged.
+    pub fn prepare_proposal_raw(
+        &self,
+        transactions: &[(Transaction, Vec<u8>)],
+        max_bytes: usize,
+    ) -> Vec<Vec<u8>> {
+        let candidates: Vec<(Transaction, Vec<u8>)> = if transactions.is_empty() {
+            self.admission.iter().cloned().zip(self.admission_raw.iter().cloned()).collect()
+        } else {
+            transactions.to_vec()
+        };
+        let (vetoes, ordinary): (Vec<_>, Vec<_>) =
+            candidates.iter().partition(|(tx, _)| self.executable_veto(tx));
+        let has_veto = !vetoes.is_empty();
+        let mut selected = Vec::new();
+        let mut selected_transactions = Vec::new();
+        let mut used = 0usize;
+        for (tx, raw) in vetoes.into_iter().chain(ordinary) {
+            if used.saturating_add(raw.len()) > max_bytes {
+                break;
+            }
+            let mut trial = selected_transactions.clone();
+            trial.push(tx.clone());
+            if self.chain.execute_at_height(&trial, self.height.saturating_add(1)).is_err() {
+                if has_veto {
+                    continue;
+                }
+                break;
+            }
+            used += raw.len();
+            selected_transactions.push(tx.clone());
+            selected.push(raw.clone());
         }
         selected
     }
@@ -375,14 +420,15 @@ impl AztecaApp {
         self.chain.ledger = pending.ledger;
         self.height = pending.response.height;
         self.app_hash = pending.response.app_hash;
-        self.admission
-            .retain(|tx| !pending.transactions.contains(tx));
+        let queued: Vec<_> = self.admission.drain(..)
+            .zip(self.admission_raw.drain(..))
+            .filter(|(tx, _)| !pending.transactions.contains(tx))
+            .collect();
         self.admission_bytes = 0;
         let mut valid = Vec::new();
-        for tx in self.admission.drain(..) {
-            let Ok(encoded_size) = serde_json::to_vec(&tx).map(|encoded| encoded.len()) else {
-                continue;
-            };
+        let mut valid_raw = Vec::new();
+        for (tx, raw) in queued {
+            let encoded_size = raw.len();
             if encoded_size > self.admission_limits.transaction_bytes
                 || valid.len() >= self.admission_limits.transactions
                 || self
@@ -401,9 +447,11 @@ impl AztecaApp {
             {
                 self.admission_bytes += encoded_size;
                 valid = trial;
+                valid_raw.push(raw);
             }
         }
         self.admission = valid;
+        self.admission_raw = valid_raw;
         Ok(self.info())
     }
 

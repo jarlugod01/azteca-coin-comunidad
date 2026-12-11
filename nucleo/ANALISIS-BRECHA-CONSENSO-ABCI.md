@@ -47,3 +47,11 @@ No se eligió una versión de consenso para mainnet ni se cambió el protocolo e
 - `abci/spike/src/lib.rs`
 - `abci/spike/src/wire.rs`
 - `abci/spike/Cargo.toml`
+
+## Resultado posterior de la candidata CometBFT 0.40.1 (11 de diciembre de 2026)
+
+En una red desechable con génesis nuevo (`azt-linux-prueba-088a9277ce`), cuatro validadores locales ejecutaron una transferencia `azteca-0.3-ml-dsa-44`. La transacción se incluyó en el bloque 42, su resultado de aplicación fue `0` y el SHA-256 de los bytes incluidos coincidió con el hash reportado al enviar. Los cuatro nodos mostraron remitente con 90,000,000 unidades y nonce 1, receptor con 10,000,000 unidades y nonce 0. Después de detener ordenadamente y reiniciar los cuatro procesos, se verificó la recuperación de esos saldos; la verificación de consenso reportó altura común 220 y tres votos, y una consulta posterior encontró a los cuatro en altura 256.
+
+El ensayo anterior a esta corrección expuso un defecto real: después de decodificar la transacción, el adaptador serializaba de nuevo el objeto Rust y alteraba los bytes, por lo que el hash de CometBFT no coincidía con el enviado. La candidata ahora conserva los bytes originales durante `CheckTx`, `PrepareProposal` y el reingreso de transacciones aún pendientes tras `Commit`. La prueba unitaria `wire::tests::prepare_proposal_preserves_original_transaction_bytes` pasó en Linux y cubre la ruta de cola local y la lista de transacciones recibida para una propuesta.
+
+El [registro de resultados](evidencia/resultado-ml-dsa-rawtx-cometbft-0401-20261211.json) y el [informe de la ejecución](evidencia/VALIDACION-COMETBFT-0401-ML-DSA-20261211.md) documentan esta prueba. Fue una sola VM Linux con claves y fondos de ensayo; no demuestra determinismo entre operadores o regiones independientes. El ejecutable CometBFT se compiló localmente desde la fuente de v0.40.1 con un ajuste local del texto de versión, no fue el binario oficial precompilado. No se probaron llaves de validador ML-DSA-65 ni migración desde el estado RC3; la versión sigue como candidata de laboratorio y no se fija para mainnet.

@@ -415,14 +415,12 @@ pub fn dispatch(app: &mut AztecaApp, request: Request, data_dir: &Path) -> Vec<u
         Request::PrepareProposal { max_bytes, txs } => {
             let parsed: Vec<_> = txs
                 .iter()
-                .filter_map(|bytes| tx_from_bytes(bytes).ok())
+                .filter_map(|bytes| tx_from_bytes(bytes).ok().map(|tx| (tx, bytes.clone())))
                 .collect();
-            let selected = app.prepare_proposal(&parsed, max_bytes);
+            let selected = app.prepare_proposal_raw(&parsed, max_bytes);
             let mut p = Vec::new();
-            for tx in selected {
-                if let Ok(bytes) = serde_json::to_vec(&tx) {
-                    push_bytes(&mut p, 1, &bytes);
-                }
+            for bytes in selected {
+                push_bytes(&mut p, 1, &bytes);
             }
             wrap_response(17, &p)
         }
@@ -472,7 +470,7 @@ fn exception(message: &str) -> Vec<u8> {
 fn check_tx_response(app: &mut AztecaApp, raw: &[u8], wrapper: u32) -> Vec<u8> {
     let result = match tx_from_bytes(raw) {
         Err(error) => Err(format!("invalid transaction encoding: {error}")),
-        Ok(tx) => app.check_tx(&tx).map_err(|error| error.to_string()),
+        Ok(tx) => app.check_tx_with_raw(&tx, raw).map_err(|error| error.to_string()),
     };
     let mut payload = Vec::new();
     if let Err(message) = result {
@@ -530,6 +528,41 @@ mod tests {
         haystack
             .windows(needle.len())
             .any(|window| window == needle)
+    }
+
+    #[test]
+    fn prepare_proposal_preserves_original_transaction_bytes() {
+        let (mut app, owner, recipient) = test_app();
+        let tx = Transaction::sign_for_chain(
+            "wire-error-test",
+            &owner,
+            &recipient.verifying_key(),
+            1,
+            0,
+        )
+        .unwrap();
+        let canonical = serde_json::to_vec(&tx).unwrap();
+        let mut raw = Vec::with_capacity(canonical.len() + 1);
+        raw.push(b' ');
+        raw.extend_from_slice(&canonical);
+
+        dispatch(
+            &mut app,
+            Request::CheckTx(raw.clone()),
+            Path::new("unused"),
+        );
+
+        for txs in [Vec::new(), vec![raw.clone()]] {
+            let response = dispatch(
+                &mut app,
+                Request::PrepareProposal {
+                    max_bytes: 4_096,
+                    txs,
+                },
+                Path::new("unused"),
+            );
+            assert!(contains_bytes(&response, &raw));
+        }
     }
 
     #[test]

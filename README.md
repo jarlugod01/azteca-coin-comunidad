@@ -31,5 +31,6 @@ Actualización del 4 de diciembre de 2026:
 ## Actualización del 11 de diciembre de 2026
 
 - El núcleo Rust incluye una ruta experimental de transacciones ML-DSA-44 para pagos, lotes y patrocinio de gas. Sigue siendo opcional; no está conectada a una cartera Android ni activada en un génesis de mainnet.
-- La revisión propone evaluar CometBFT 0.40.1 y llaves de consenso ML-DSA-65 en una testnet nueva. La compatibilidad del adaptador AZT sigue pendiente; esto no declara una versión para mainnet.
+- En una testnet nueva y aislada de cuatro validadores con CometBFT 0.40.1, una transferencia ML-DSA-44 se confirmó con el mismo hash y bytes enviados, y se recuperó después de reiniciar los nodos. El ensayo encontró y corrigió una reserialización del adaptador que podía alterar el hash. Consulta el [informe](nucleo/evidencia/VALIDACION-COMETBFT-0401-ML-DSA-20261211.md). Fue una sola VM con fondos de prueba y un binario de CometBFT compilado localmente; no prueba firmas de consenso ML-DSA-65, actualización desde RC3 ni operación entre hosts independientes.
+- CometBFT 0.40.1 continúa como candidata para ensayos, no como versión elegida para mainnet. La cartera Android, el génesis de producción y la auditoría independiente siguen pendientes.
 - El [análisis ABCI/consenso](nucleo/ANALISIS-BRECHA-CONSENSO-ABCI.md) y el [diagnóstico Android del Redmi Note 14](nucleo/azteca-keystore-probe/RESULTADO-PRUEBA-REDMI-NOTE-14.md) registran los límites actuales. En ese teléfono no se generó ninguna llave ni firma.
